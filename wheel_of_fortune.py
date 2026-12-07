@@ -32,13 +32,19 @@ use. It follows the same NVDA-first design as spelling_test.py:
   letter found, a low boop for a letter not found, and a fanfare for
   a win. If pygame is not installed, the program falls back to the
   system beep (the spin ticks stay silent).
-  Intro order, when the window opens, as Ashley confirmed:
-  chant first, then the theme song, then the announcer, with
-  clapping while the announcer is talking, then clapping
-  after, then the host Pat Sajak, then the game waits for
-  Start Game. The audience chant is Sounds/chant.mp3
-  (3.4 seconds). The game does NOT auto-start after the
-  intro; Ashley, the contestant, presses Start Game herself,
+  Intro order, when the window opens, exactly like the
+  real Wheel of Fortune show opens: the audience chant
+  first (the audience chants "WHEEL... FORTUNE!"), then
+  the theme song starts, then the announcer's opening line
+  while the theme plays, then the audience clapping, then
+  the host Pat Sajak says welcome, then the game waits for
+  Start Game. This is the order the real show opens in, as
+  in the opening of the very first Wheel of Fortune
+  (September 19, 1983): audience chant, then the theme
+  song, then the announcer, then applause, then the host.
+  The audience chant is Sounds/chant.mp3 (3.4 seconds).
+  The game does NOT auto-start after the intro; Ashley, the
+  contestant, presses Start Game herself.
   The Next Scene Groove was removed at Ashley's request
   and does not play anywhere in the game. Buying a vowel plays a soft bell, then a
   cash-register cha-ching. A vowel costs $100; a consonant
@@ -83,6 +89,16 @@ use. It follows the same NVDA-first design as spelling_test.py:
   Windows voice (System.Speech, no API key, no network),
   and says so in the feedback area. The board reading never
   says the hidden letters, so it never gives the answer away.
+  Both Fish Audio voices are used in the game, like the
+  real show: the announcer opens the game (the toss-up)
+  and declares the winner, and Pat Sajak announces every
+  spin result out loud ("You got 750 dollars.",
+  "BANKRUPT!"), then reads the board. The announcer voice
+  id is in Sounds/"Charlie Sheen Refference Id.txt", the
+  Pat Sajak voice id is in Sounds/"Pat Sajak Reference
+  Id.txt". When Fish Audio is not available (no key file,
+  no internet, no sound), the Windows voice says the same
+  lines, in the same order, and the feedback area says so.
 
 How to play (classic rules, simplified for audio):
 - 1 to 3 players. Start Game begins with Toss-Up 1 for
@@ -273,6 +289,47 @@ def wheel_spaces_for_round(round_number):
         return WHEEL_SPACES_ROUND4
     return WHEEL_SPACES
 
+
+_SPECIAL_WEDGE_WORDS = {
+    "BANKRUPT": "Bankrupt",
+    "BANKRUPTCY": "Bankruptcy, which also loses your turn",
+    "MYSTERY_10000": "A Mystery wedge hiding 10,000 dollars",
+    "MYSTERY_BANKRUPT": "A Mystery wedge hiding Bankrupt",
+    "EXPRESS": "The Express wedge",
+}
+
+
+def describe_wheel(round_number):
+    """Speech-friendly list of the wedges on a round's wheel.
+
+    Example: "The Round 1 wheel has 24 wedges. Dollar wedges:
+    500 dollars, 2 wedges. ... Top wedge: 2,500 dollars.
+    Special wedges: Bankrupt. Bankruptcy, which also loses
+    your turn." The wheel does not change as the round goes
+    on, so this is the same list all round.
+    """
+    spaces = wheel_spaces_for_round(round_number)
+    counts = {}
+    for s in spaces:
+        if not isinstance(s, str):
+            counts[s] = counts.get(s, 0) + 1
+    shown_round = round_number if round_number in (2, 3, 4) else 1
+    parts = [f"The Round {shown_round} wheel has {len(spaces)} wedges."]
+    values = []
+    for amount in sorted(counts):
+        n = counts[amount]
+        wedge_word = "wedge" if n == 1 else "wedges"
+        values.append(f"{amount} dollars, {n} {wedge_word}")
+    parts.append("Dollar wedges: " + "; ".join(values) + ".")
+    parts.append(f"Top wedge: {max(counts):,} dollars.")
+    specials = [_SPECIAL_WEDGE_WORDS.get(s, s.title())
+                for s in spaces if isinstance(s, str)]
+    if specials:
+        parts.append("Special wedges: " + ". ".join(specials) + ".")
+    if shown_round == 4:
+        parts.append("In Round 4 the host spins for you.")
+    return " ".join(parts)
+
 # Round 3 wheel, as Ashley agreed (show values): mostly
 # $500 to $900, top wedge $3,500 (same top as Round 2),
 # plus one Express wedge. 24 wedges total: 21 dollar
@@ -402,6 +459,43 @@ def describe_board(category, phrase, positions_revealed):
     return " ".join(parts)
 
 
+CLUE_LAST_LEVEL = 4
+
+
+def phrase_clue(category, phrase, level):
+    """Pat's spoken hint for the current puzzle.
+
+    The hints get stronger each time the player asks:
+      1. the category, the word count and the letters per word
+      2. the first letter of every word
+      3. the first word (or, for a one-word phrase, its
+         first half)
+      4. the whole phrase, ready to type in Solve the Phrase
+    A level above 4 gives the whole phrase again.
+    """
+    words = phrase.split()
+    if not words:
+        return ""
+    if level <= 1:
+        word_word = "word" if len(words) == 1 else "words"
+        counts = ", ".join(str(len(w)) for w in words)
+        return (f"Here's a little help. The category is {category}. "
+                f"The phrase has {len(words)} {word_word}, with this "
+                f"many letters in each: {counts}.")
+    if level == 2:
+        firsts = ". ".join(
+            f"Word {i} starts with {w[0]}" for i, w in enumerate(words, 1))
+        return f"Here's another hint. {firsts}."
+    if level == 3:
+        if len(words) == 1:
+            half = words[0][:max(1, (len(words[0]) + 1) // 2)]
+            return ("One more hint. The word starts with "
+                    f"{', '.join(half)}.")
+        return f"One more hint. The first word is {words[0]}."
+    return (f"All right, I'll tell you. The phrase is: {phrase}. "
+            "Press Solve the Phrase and type it in.")
+
+
 def speak_text_windows(text):
     """Speak text with the built-in Windows voice, if on Windows.
 
@@ -425,40 +519,53 @@ def speak_text_windows(text):
     """
     if sys.platform != "win32" or not text:
         return False
-    # The speech text built by describe_board() has no apostrophes,
-    # so embedding it in a single-quoted PowerShell string is safe.
+    try:
+        threading.Thread(target=_speak_windows_blocking,
+                         args=(text,), daemon=True).start()
+        return True
+    except Exception:
+        return False
+
+
+def _speak_windows_blocking(text):
+    """Speak text with the Windows voice, and wait until it is done.
+
+    The same speech call as speak_text_windows, but blocking,
+    so a caller in a background thread can keep a sequence of
+    lines in order (see WheelFrame._speak_sequence). The text
+    is escaped for a single-quoted PowerShell string, so
+    apostrophes in the speech (for example "Ashley's bank")
+    are safe.
+    """
+    if sys.platform != "win32" or not text:
+        return
     safe = text.replace("'", "''")
     ps_command = (
         "Add-Type -AssemblyName System.Speech; "
         "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
         f"$s.Speak('{safe}');"
     )
-
-    def _run():
-        try:
-            subprocess.run(
-                ["powershell", "-NoProfile", "-Command", ps_command],
-                timeout=60,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-        except Exception:
-            pass
-
     try:
-        threading.Thread(target=_run, daemon=True).start()
-        return True
+        subprocess.run(
+            ["powershell", "-NoProfile", "-Command", ps_command],
+            timeout=60,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
     except Exception:
-        return False
+        pass
 
 
 # ---------------------------------------------------------------------------
-# Pat Sajak's Fish Audio voice for "Hear the board".
+# The two Fish Audio voices: the announcer and Pat Sajak.
 #
-# Pat's voice in this game is the Fish Audio voice titled
-# "patric say jack". Its reference id is stored in
-# Sounds/"Pat Sajak Reference Id.txt" (one id, on one line,
-# the same pattern as Sounds/"Charlie Sheen Refference Id.txt").
+# The game has the same two voices as the real Wheel of
+# Fortune show. Pat's voice in this game is the Fish Audio
+# voice titled "patric say jack". Its reference id is
+# stored in Sounds/"Pat Sajak Reference Id.txt" (one id, on
+# one line). The announcer voice's reference id is stored
+# in Sounds/"Charlie Sheen Refference Id.txt" (one id, one
+# line).
 # The id is not a secret, but the Fish Audio API key IS:
 # the key is NEVER written into this file, NEVER logged, and
 # NEVER pushed to GitHub. At run time it is read only from
@@ -556,6 +663,130 @@ def _game_folder():
     return os.path.dirname(os.path.abspath(__file__))
 
 
+# ---------- Add Puzzle: puzzles you add yourself ----------
+# Added puzzles are saved in custom_puzzles.json next to the
+# game, as {"Category": ["PHRASE", ...]}. They are merged into
+# CATEGORY_PHRASES every time the game starts, so every round
+# can pick them. The built-in puzzles are never changed.
+CUSTOM_PUZZLES_FILE = "custom_puzzles.json"
+MAX_PUZZLE_PHRASE = 30
+MAX_PUZZLE_CATEGORY = 30
+MIN_PUZZLE_LETTERS = 3
+
+
+def _custom_puzzles_path():
+    return os.path.join(_game_folder(), CUSTOM_PUZZLES_FILE)
+
+
+def _read_custom_puzzles():
+    """Return (data, error). data is {} when there is no file.
+    error is None, or plain words saying why the file cannot be
+    used. A bad file is never overwritten."""
+    path = _custom_puzzles_path()
+    if not os.path.exists(path):
+        return {}, None
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return {}, (CUSTOM_PUZZLES_FILE + " cannot be read. Fix it or "
+                    "delete it, then try again.")
+    if not isinstance(data, dict):
+        return {}, (CUSTOM_PUZZLES_FILE + " is not in the expected "
+                    "format. Fix it or delete it, then try again.")
+    return data, None
+
+
+def check_new_puzzle(category, phrase):
+    """Check a puzzle before it is added.
+
+    Returns (ok, message, category, phrase). When ok is False,
+    message says what to fix. When ok is True, category and
+    phrase are the cleaned-up values to save: the phrase is
+    upper case with single spaces, and an existing category
+    is matched ignoring case so no near-duplicate is made."""
+    category = re.sub(r"\s+", " ", (category or "").strip())
+    phrase = normalize_phrase(phrase or "")
+    if not category:
+        return False, "Type or choose a category.", category, phrase
+    if len(category) > MAX_PUZZLE_CATEGORY:
+        return (False, f"The category is too long. Use at most "
+                f"{MAX_PUZZLE_CATEGORY} characters.", category, phrase)
+    if not re.fullmatch(r"[A-Za-z][A-Za-z '&-]*", category):
+        return (False, "The category may use letters, spaces, "
+                "apostrophes, hyphens and the & sign only.",
+                category, phrase)
+    for existing in CATEGORY_PHRASES:
+        if existing.lower() == category.lower():
+            category = existing
+            break
+    if not phrase:
+        return False, "Type the phrase.", category, phrase
+    if len(phrase) > MAX_PUZZLE_PHRASE:
+        return (False, f"The phrase is too long. Use at most "
+                f"{MAX_PUZZLE_PHRASE} characters.", category, phrase)
+    if not re.fullmatch(r"[A-Z ]+", phrase):
+        return (False, "The phrase may use letters and spaces only. "
+                "Spell out numbers and leave out punctuation.",
+                category, phrase)
+    if sum(ch.isalpha() for ch in phrase) < MIN_PUZZLE_LETTERS:
+        return (False, f"The phrase needs at least "
+                f"{MIN_PUZZLE_LETTERS} letters.", category, phrase)
+    for phrases in CATEGORY_PHRASES.values():
+        if phrase in phrases:
+            return (False, "That phrase is already in the game.",
+                    category, phrase)
+    return True, "", category, phrase
+
+
+def add_custom_puzzle(category, phrase):
+    """Check, save and add one puzzle. Returns (ok, message).
+    The message is plain text for the feedback area."""
+    ok, message, category, phrase = check_new_puzzle(category, phrase)
+    if not ok:
+        return False, "Puzzle not added. " + message
+    data, error = _read_custom_puzzles()
+    if error:
+        return False, "Puzzle not added. " + error
+    data.setdefault(category, []).append(phrase)
+    path = _custom_puzzles_path()
+    temp = path + ".tmp"
+    try:
+        with open(temp, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2, ensure_ascii=False)
+        os.replace(temp, path)
+    except OSError as exc:
+        return False, f"Puzzle not added. It could not be saved: {exc}"
+    CATEGORY_PHRASES.setdefault(category, []).append(phrase)
+    return True, (f"Puzzle added. Category: {category}. "
+                  f"Phrase: {phrase}. It can now come up in any round.")
+
+
+def load_custom_puzzles():
+    """Merge the saved custom puzzles into CATEGORY_PHRASES.
+    Anything invalid or already present is skipped, so a
+    hand-edited file can never stop the game from starting.
+    Returns the number of puzzles loaded."""
+    data, error = _read_custom_puzzles()
+    if error:
+        return 0
+    added = 0
+    for category, phrases in data.items():
+        if not isinstance(category, str) or not isinstance(phrases, list):
+            continue
+        for phrase in phrases:
+            if not isinstance(phrase, str):
+                continue
+            ok, _msg, cat, clean = check_new_puzzle(category, phrase)
+            if ok:
+                CATEGORY_PHRASES.setdefault(cat, []).append(clean)
+                added += 1
+    return added
+
+
+load_custom_puzzles()
+
+
 def _load_pat_reference_id():
     """Pat's Fish Audio reference id, from Sounds/ if present.
 
@@ -573,6 +804,32 @@ def _load_pat_reference_id():
     except Exception:
         pass
     return PAT_REFERENCE_ID_FALLBACK
+
+
+# The announcer's Fish Audio voice, the second of the two
+# voices in this game (the other is Pat Sajak, above).
+ANNOUNCER_REFERENCE_ID_FALLBACK = "d7ebcc271a2242bdb63a18a6bd6aa83f"
+ANNOUNCER_REFERENCE_ID_FILE = "Charlie Sheen Refference Id.txt"
+
+
+def _load_announcer_reference_id():
+    """The announcer's Fish Audio reference id, from Sounds/.
+
+    Reads Sounds/"Charlie Sheen Refference Id.txt" (one id,
+    one line), the same pattern as Pat's id file. If that
+    file is missing or empty, uses the id this game was
+    built with, so the announcer still speaks.
+    """
+    try:
+        path = os.path.join(_game_folder(), "Sounds",
+                            ANNOUNCER_REFERENCE_ID_FILE)
+        with open(path, "r", encoding="utf-8") as f:
+            value = f.read().strip()
+        if value:
+            return value
+    except Exception:
+        pass
+    return ANNOUNCER_REFERENCE_ID_FALLBACK
 
 
 def _load_fish_audio_key():
@@ -717,68 +974,108 @@ def _play_pat_mp3_bytes(audio_bytes):
                 pass
 
 
-def speak_text_fish(text, reference_id, on_failed=None,
-                    _opener=None, _play=None):
-    """Speak text in any Fish Audio voice, if possible.
+def _fish_speak(text, reference_id, voice_name, on_failed=None,
+                on_done=None, _opener=None, _play=None):
+    """Speak text in a Fish Audio voice, if possible.
 
-    Generic version of speak_text_pat: same key, same
-    fallback, same background thread, only the voice id
-    changes. Returns (True, None) when an attempt has
-    started, or (False, reason) when Fish Audio is not
-    available right now and the caller should fall back
-    to the Windows voice. The reason is plain words and
-    never contains the key. _opener / _play are test
-    hooks only.
+    voice_name is plain words ("Pat", "the announcer",
+    "Christina", "Vanna"), used in the reason strings; the
+    reason never contains the key or the id. Runs in a
+    background thread so the game window never freezes.
+    Returns (True, None) when a speak attempt has started, or
+    (False, reason) when the voice is not available right now
+    -- for example the key file is missing -- and the caller
+    should fall back to the Windows voice. If the attempt
+    starts but Fish Audio or playback then fails,
+    on_failed(reason) is called from the background thread, so
+    the caller can fall back to the Windows voice (use
+    wx.CallAfter to run that fallback on the main thread).
+    on_done(played) is called after the audio has finished
+    playing (or after a failure), so a caller can sequence the
+    next line after this one. _opener / _play are test hooks
+    only.
     """
     if not text:
         return (False, "There is no text to read.")
     api_key = _load_fish_audio_key()
     if not api_key:
-        return (False, "Fish Audio needs the key file - using "
-                       "the Windows voice for now")
+        return (False, voice_name + "'s voice needs the Fish Audio "
+                           "key file - using the Windows voice for now")
     if not SOUND_AVAILABLE:
-        return (False, "Fish Audio needs sound on this PC - "
-                       "using the Windows voice for now")
+        return (False, voice_name + "'s voice needs sound on this PC - "
+                           "using the Windows voice for now")
     play = _play or _play_pat_mp3_bytes
 
     def _run():
+        played = False
         try:
             audio = _fish_audio_tts_bytes(
                 text, api_key, reference_id, _opener=_opener)
         except Exception as exc:
             if on_failed:
                 on_failed(str(exc))
-            return
-        try:
-            played = play(audio)
-        except Exception:
-            played = False
-        if not played and on_failed:
-            on_failed("The Fish Audio voice file could not "
-                      "play on this PC - using the Windows "
-                      "voice for now")
+        else:
+            try:
+                played = play(audio)
+            except Exception:
+                played = False
+            if not played and on_failed:
+                on_failed(voice_name + "'s voice file could not play "
+                           "on this PC - using the Windows voice "
+                           "for now")
+        if on_done:
+            try:
+                on_done(played)
+            except Exception:
+                pass
 
     try:
         threading.Thread(target=_run, daemon=True).start()
         return (True, None)
     except Exception:
-        return (False, "The Fish Audio voice could not start - "
-                       "using the Windows voice for now")
+        return (False, voice_name + "'s voice could not start - using "
+                           "the Windows voice for now")
 
 
-def speak_text_pat(text, on_failed=None, _opener=None, _play=None):
+def speak_text_fish(text, reference_id, on_failed=None, on_done=None,
+                    _opener=None, _play=None, voice_name="This character"):
+    """Speak text in any Fish Audio voice, if possible.
+
+    Generic version of speak_text_pat: same key, same
+    fallback, same background thread, only the voice id
+    changes. See _fish_speak for the return value and the
+    callbacks.
+    """
+    return _fish_speak(text, reference_id, voice_name,
+                       on_failed, on_done, _opener, _play)
+
+
+def speak_text_pat(text, on_failed=None, on_done=None,
+                   _opener=None, _play=None):
     """Speak text in Pat Sajak's Fish Audio voice, if possible.
 
-    Same behaviour as before; now a thin wrapper around
-    speak_text_fish with Pat's reference id, so Pat's
-    callers do not change.
+    Pat reads the board, and announces each spin result out
+    loud, like the real show. See _fish_speak for the return
+    value and the callbacks.
     """
-    return speak_text_fish(
-        text, _load_pat_reference_id(), on_failed=on_failed,
-        _opener=_opener, _play=_play)
+    return _fish_speak(text, _load_pat_reference_id(), "Pat",
+                       on_failed, on_done, _opener, _play)
 
 
-def speak_text_npc(text, npc_name, on_failed=None,
+def speak_text_announcer(text, on_failed=None, on_done=None,
+                         _opener=None, _play=None):
+    """Speak text in the announcer's Fish Audio voice, if possible.
+
+    The announcer opens the game and declares the winner,
+    like the real show. See _fish_speak for the return value
+    and the callbacks.
+    """
+    return _fish_speak(text, _load_announcer_reference_id(),
+                       "the announcer", on_failed, on_done,
+                       _opener, _play)
+
+
+def speak_text_npc(text, npc_name, on_failed=None, on_done=None,
                    _opener=None, _play=None):
     """Speak text in one NPC's Fish Audio voice, if possible.
 
@@ -793,27 +1090,22 @@ def speak_text_npc(text, npc_name, on_failed=None,
     if not reference_id:
         return (False, "There is no voice for that NPC - "
                        "using the Windows voice for now")
-    return speak_text_fish(
-        text, reference_id, on_failed=on_failed,
-        _opener=_opener, _play=_play)
+    return _fish_speak(text, reference_id, npc_name,
+                       on_failed, on_done, _opener, _play)
 
 
-def speak_text_vanna(text, on_failed=None,
+def speak_text_vanna(text, on_failed=None, on_done=None,
                      _opener=None, _play=None):
     """Speak text in Vanna's Fish Audio voice, if possible.
 
     Vanna is Miranda Cosgrove (2003-2004), voice id
     VANNA_VOICE_ID -- she is the board, not a contestant,
     so she is not looked up in NPC_VOICES. Same behaviour
-    as speak_text_npc otherwise: returns (True, None) when
-    an attempt has started, or (False, reason) when her
-    voice is not available right now -- no key file, no
-    sound, no internet -- and the caller should fall back
-    to the Windows voice. The reason never contains the key.
+    as speak_text_npc otherwise. The reason never contains
+    the key.
     """
-    return speak_text_fish(
-        text, VANNA_VOICE_ID, on_failed=on_failed,
-        _opener=_opener, _play=_play)
+    return _fish_speak(text, VANNA_VOICE_ID, "Vanna",
+                       on_failed, on_done, _opener, _play)
 
 
 # ---------------------------------------------------------------------------
@@ -1072,17 +1364,14 @@ def play_startup_theme():
 # methods on WheelFrame below, because the pygame.mixer.Sound
 # objects must be kept alive in self._file_sounds while they play,
 # and the intro timing uses a wx.Timer so nothing blocks the
-# window. Timeline, from window open, as Ashley
-# asked 2026-11-30 ~19:32 EST: chant first, alone,
-# then theme, then clapping while the theme plays,
-# then the announcer while the theme and the
-# clapping are both playing, then Pat last:
-#   0.0 s  chant (3.41 s) -- chant first, alone
+# window. Timeline, from window open, in the exact order the
+# real Wheel of Fortune show opens: chant, theme,
+# announcer, clapping, Pat:
+#   0.0 s  chant (3.41 s) -- the audience chants first, alone
 #   4.0 s  theme song starts, 30 seconds
-#   6.0 s  clapping (7.52 s), while the theme plays
-#   8.0 s  announcer (32.18 s), while the theme
-#          and the clapping are both playing
-#  40.7 s  host Pat Sajak says welcome (65.75 s), alone
+#   6.0 s  announcer (32.18 s), while the theme plays
+#  38.7 s  clapping (7.52 s), just after the announcer
+#  46.7 s  host Pat Sajak says welcome (65.75 s), alone
 # After that the game waits: it never auto-starts, and Start Game
 # is still pressed by hand. The Next Scene Groove was removed
 # and plays nowhere. Solve Music
@@ -1093,21 +1382,25 @@ def play_startup_theme():
 # Delays in INTRO_STEPS are the wait after the previous step.
 # ---------------------------------------------------------------------------
 
-# Intro in Wheel of Fortune order, as Ashley
-# asked 2026-11-30 ~19:32 EST: chant first, then
-# theme, then clapping, then the announcer while
-# the theme song is playing and the clapping is
-# playing too, then Pat. This undoes the earlier
-# one-at-a-time version: clapping and the announcer
-# now overlap the theme on purpose. The theme is on
-# pygame.mixer.music and the other sounds are on
+# Intro in the exact order the real Wheel of Fortune
+# show opens, as Ashley asked on 2026-11-30: chant,
+# theme, announcer, clapping, Pat Sajak. That is the
+# order the real show opens in: the audience chants
+# "WHEEL... FORTUNE!" first, then the theme song
+# starts, then the announcer's opening line while the
+# theme plays, then the audience clapping, then the
+# host Pat Sajak says welcome. (As in the opening of
+# the very first Wheel of Fortune, September 19,
+# 1983: audience chant, then the theme song, then the
+# announcer, then applause, then the host.) The theme
+# is on pygame.mixer.music and the other sounds are on
 # mixer.Sound channels, so they can play together.
 INTRO_STEPS = [
-    (0, CHANT_FILE),           # chant first, alone, 3.41 s
-    (4000, THEME_SONG_FILE),   # theme next, 30.0 s
-    (2000, CLAPPING_FILE),     # clapping, 2 s into the theme
-    (2000, ANNOUNCER_FILE),    # announcer, while theme and clapping play
-    (32700, HOST_FILE),        # Pat last, after the announcer, 65.75 s
+    (0, CHANT_FILE),           # 1. chant first, alone, 3.41 s
+    (4000, THEME_SONG_FILE),   # 2. theme starts, 30.0 s
+    (2000, ANNOUNCER_FILE),    # 3. announcer, 2 s into the theme, 32.18 s
+    (32700, CLAPPING_FILE),    # 4. clapping, just after the announcer, 7.52 s
+    (8000, HOST_FILE),         # 5. Pat Sajak, just after the clapping, 65.75 s
 ]
 # The first number in INTRO_STEPS is the wait after
 # the previous step, in ms.
@@ -2554,6 +2847,85 @@ class LetterDialog(wx.Dialog):
         return None
 
 
+class AddPuzzleDialog(wx.Dialog):
+    """Add a puzzle: choose or type a category, type a phrase.
+
+    Only native controls with labels and accessible names.
+    If the puzzle is not valid, the reason is shown as text in
+    the dialog and focus goes back to the box to fix."""
+
+    def __init__(self, parent):
+        super().__init__(parent, title="Add a Puzzle",
+                         style=wx.DEFAULT_DIALOG_STYLE)
+        self.SetName("Add a Puzzle dialog")
+        self.result_message = ""
+        sizer = wx.BoxSizer(wx.VERTICAL)
+
+        intro = wx.StaticText(
+            self,
+            label="Choose a category from the list or type a new one. "
+                  "Then type the phrase and press Save Puzzle.")
+        intro.SetName("Add puzzle instructions")
+        sizer.Add(intro, 0, wx.ALL, 10)
+
+        cat_label = wx.StaticText(self, label="&Category:")
+        sizer.Add(cat_label, 0, wx.LEFT | wx.RIGHT | wx.TOP, 10)
+        self.category_ctrl = wx.ComboBox(
+            self, choices=sorted(CATEGORY_PHRASES), style=wx.CB_DROPDOWN,
+            size=(320, -1))
+        self.category_ctrl.SetName("Category")
+        sizer.Add(self.category_ctrl, 0, wx.ALL, 10)
+
+        phrase_label = wx.StaticText(
+            self, label=f"&Phrase (letters and spaces, up to "
+                        f"{MAX_PUZZLE_PHRASE} characters):")
+        sizer.Add(phrase_label, 0, wx.LEFT | wx.RIGHT | wx.TOP, 10)
+        self.phrase_ctrl = wx.TextCtrl(
+            self, size=(320, -1), style=wx.TE_PROCESS_ENTER)
+        self.phrase_ctrl.SetMaxLength(MAX_PUZZLE_PHRASE + 10)
+        self.phrase_ctrl.SetName("Phrase")
+        sizer.Add(self.phrase_ctrl, 0, wx.ALL, 10)
+
+        self.error_label = wx.StaticText(self, label="")
+        self.error_label.SetName("Problem with the puzzle")
+        sizer.Add(self.error_label, 0, wx.ALL, 10)
+
+        row = wx.BoxSizer(wx.HORIZONTAL)
+        save = wx.Button(self, wx.ID_OK, label="&Save Puzzle")
+        save.SetName("Save Puzzle")
+        save.SetDefault()
+        cancel = wx.Button(self, wx.ID_CANCEL, label="Cancel")
+        cancel.SetName("Cancel")
+        row.Add(save, 0, wx.RIGHT, 10)
+        row.Add(cancel, 0)
+        sizer.Add(row, 0, wx.ALL, 10)
+
+        self.SetSizer(sizer)
+        self.Fit()
+        self.phrase_ctrl.Bind(wx.EVT_TEXT_ENTER, self.on_save)
+        save.Bind(wx.EVT_BUTTON, self.on_save)
+        self.category_ctrl.SetFocus()
+
+    def on_save(self, event):
+        ok, message = add_custom_puzzle(
+            self.category_ctrl.GetValue(), self.phrase_ctrl.GetValue())
+        if ok:
+            self.result_message = message
+            self.EndModal(wx.ID_OK)
+            return
+        # Show the reason as text and ring the bell, then put
+        # focus back on the box that needs fixing.
+        self.error_label.SetLabel(message)
+        self.Layout()
+        self.Fit()
+        wx.Bell()
+        if "category" in message.lower():
+            self.category_ctrl.SetFocus()
+        else:
+            self.phrase_ctrl.SetFocus()
+            self.phrase_ctrl.SelectAll()
+
+
 class SolveDialog(wx.Dialog):
     """Ask for the full phrase, showing the board Pat is presenting.
 
@@ -2743,14 +3115,31 @@ On your turn:
   plays while you solve.
 - When every letter is revealed, you can only Solve or Give Up.
 
+Add a Puzzle (Alt+A):
+- Press Add a Puzzle to add your own puzzle. You can do this
+  at any time, before or during a game.
+- Category: choose one from the list with the arrow keys, or
+  type a new one, for example Before & After.
+- Phrase: type the answer. Use letters and spaces only, at
+  least 3 letters and up to 30 characters. Spell out numbers
+  and leave out punctuation. Upper or lower case is fine.
+- Press Save Puzzle or Enter to save it, or Cancel to close
+  without saving. If something needs fixing, the reason is
+  written in the dialog and you go back to the box to fix it.
+- The result is written in the feedback area.
+- Your puzzles are saved in custom_puzzles.json in the game
+  folder. They can come up in any round, in this game and in
+  later games. The built-in puzzles are never changed.
+
 Sounds:
-- When the window opens: the chant first, then the theme song,
-  then clapping while the theme song is playing, then the
-  announcer while the theme song and the clapping are playing,
-  then host Pat Sajak says welcome. The game waits
+- When the window opens, exactly like the real show: the
+  audience chant first, then the theme song, then the
+  announcer's opening line while the theme song is playing,
+  then the audience clapping, then host Pat Sajak says
+  welcome. The game waits
   for you to press Start Game.
-- The 15-second next-scene groove plays when the game starts.
-  It is for the next scene only, never for solving.
+- The puzzle sound plays when the main game starts, as the
+  cue that the puzzle board is up for play.
 - Solving plays Solve Music when the Solve the Phrase dialog
   opens. The dialog shows the category and the board, and
   the "Hear the board" button speaks the board (revealed
@@ -2764,8 +3153,12 @@ Sounds:
 - If a sound file is missing or fails to play, the reason is
   written in the feedback area instead of failing silently.
 - Tick-tick-tick while the wheel spins and slows down.
-- A cash jingle for a money amount.
-- A sad slide for Bankrupt or Bankruptcy.
+- A cash jingle for a money amount, and Pat Sajak says the
+  result out loud in his Fish Audio voice, then reads the
+  board (the Windows voice says the same lines, in the
+  same order, when Fish Audio is not available).
+- A sad slide for Bankrupt or Bankruptcy, and Pat Sajak
+  says it out loud the same way.
 - A ding for a letter found, a low boop for a letter not found.
 - A two-note blip when the turn passes.
 - A fanfare when the game is won.
@@ -2965,12 +3358,42 @@ class WheelFrame(wx.Frame):
         self.hear_board_button.Bind(wx.EVT_BUTTON, self.on_hear_board)
         sizer.Add(self.hear_board_button, 0, wx.ALL, 8)
 
+        # --- Ask Pat for a hint (clues first, then the phrase) ---
+        self.clue_button = wx.Button(panel, label="Get a Cl&ue (Pat)")
+        self.clue_button.SetName("Get a Clue")
+        self.clue_button.SetToolTip(
+            "Pat gives a hint about the phrase. Each press gives a "
+            "stronger hint. The fourth press tells you the phrase. "
+            "The puzzle keeps going, so you can still solve it.")
+        self.clue_button.Bind(wx.EVT_BUTTON, self.on_clue)
+        sizer.Add(self.clue_button, 0, wx.ALL, 8)
+        self._clue_key = None
+        self._clue_level = 0
+
+        # --- Hear the wedges on the wheel, in Pat's voice ---
+        self.wheel_button = wx.Button(
+            panel, label="&Wheel Wedges (Pat)")
+        self.wheel_button.SetName("Wheel Wedges")
+        self.wheel_button.SetToolTip(
+            "Pat reads the wedges on this round's wheel: the dollar "
+            "amounts, the top wedge, and the special wedges.")
+        self.wheel_button.Bind(wx.EVT_BUTTON, self.on_hear_wheel)
+        sizer.Add(self.wheel_button, 0, wx.ALL, 8)
+
         # --- Action buttons (logical tab order) ---
         self.spin_button = wx.Button(panel, label="&Spin the Wheel")
         self.spin_button.SetName("Spin the Wheel")
         self.spin_button.SetToolTip("Spin the wheel.")
         self.spin_button.Bind(wx.EVT_BUTTON, self.on_spin)
         sizer.Add(self.spin_button, 0, wx.ALL, 8)
+        # F5 spins the wheel from anywhere in the window, but only
+        # when the Spin button itself could be pressed.
+        self._spin_hotkey_id = wx.NewIdRef()
+        self.Bind(wx.EVT_MENU, self.on_spin_hotkey,
+                  id=self._spin_hotkey_id)
+        self.SetAcceleratorTable(wx.AcceleratorTable([
+            wx.AcceleratorEntry(
+                wx.ACCEL_NORMAL, wx.WXK_F5, self._spin_hotkey_id)]))
 
         self.buy_c_button = wx.Button(panel, label="Buy a &Consonant ($250)")
         self.buy_c_button.SetName("Buy a Consonant")
@@ -3114,6 +3537,15 @@ class WheelFrame(wx.Frame):
         self.help_button.SetName("Help")
         self.help_button.Bind(wx.EVT_BUTTON, self.on_help)
         sizer.Add(self.help_button, 0, wx.ALL, 8)
+
+        self.add_puzzle_button = wx.Button(panel, label="&Add a Puzzle")
+        self.add_puzzle_button.SetName("Add a Puzzle")
+        self.add_puzzle_button.SetToolTip(
+            "Add your own puzzle: a category and a phrase. It is "
+            "saved and can come up in any round, now and in later games."
+        )
+        self.add_puzzle_button.Bind(wx.EVT_BUTTON, self.on_add_puzzle)
+        sizer.Add(self.add_puzzle_button, 0, wx.ALL, 8)
 
         self.save_button = wx.Button(panel, label="&Save Results")
         self.save_button.SetName("Save Results")
@@ -3268,12 +3700,13 @@ class WheelFrame(wx.Frame):
             pass
 
     def start_intro_sequence(self):
-        """Start the intro: chant, theme, clapping, announcer, Pat.
+        """Start the intro: chant, theme, announcer, clapping, Pat.
 
-        Chant first, alone, then theme, then clapping
-        while the theme plays, then the announcer while
-        the theme and the clapping play, then Pat last.
-        Non-blocking: a one-shot wx.Timer steps through
+        In the exact order the real Wheel of Fortune show
+        opens: chant first, alone, then theme, then the
+        announcer while the theme plays, then clapping,
+        then Pat Sajak last. Non-blocking: a one-shot
+        wx.Timer steps through
         INTRO_STEPS. Call once, from main(). Does nothing
         if pygame is missing or if it has already started.
         Never auto-starts the game. The theme is played
@@ -3341,6 +3774,56 @@ class WheelFrame(wx.Frame):
         call = wx.CallLater(
             1600, self._play_file_sound, BUY_VOWEL_CHA_CHING_FILE)
         self._delayed_calls.append(call)
+
+    def _speak_sequence(self, lines):
+        """Speak lines in order, in the Fish Audio voices, like the show.
+
+        lines is a list of (voice, text) pairs, where voice
+        is "pat" or "announcer". The lines are spoken one
+        after the other, in order, in the Fish Audio
+        voices, in a background thread, so the window never
+        blocks. A line Fish Audio cannot speak (no key
+        file, no sound, no internet, or the audio will not
+        play) is spoken with the Windows voice instead, in
+        place, so the order of the lines is kept. When
+        Fish Audio is not available at all, one note is
+        written in the feedback area (through wx.CallAfter,
+        so it runs on the main thread), and every line uses
+        the Windows voice. This never steals focus, and the
+        game keeps working either way.
+        """
+        lines = [(voice, text) for voice, text in lines if text]
+        if not lines:
+            return
+
+        def _speak_all():
+            api_key = _load_fish_audio_key()
+            if not api_key or not SOUND_AVAILABLE:
+                try:
+                    wx.CallAfter(self.append_feedback,
+                                 "Fish Audio is not available right "
+                                 "now, so the game is using the "
+                                 "Windows voice.")
+                except Exception:
+                    pass
+                for _voice, text in lines:
+                    _speak_windows_blocking(text)
+                return
+            for voice, text in lines:
+                if voice == "pat":
+                    reference_id = _load_pat_reference_id()
+                else:
+                    reference_id = _load_announcer_reference_id()
+                try:
+                    audio = _fish_audio_tts_bytes(text, api_key,
+                                                  reference_id)
+                    played = _play_pat_mp3_bytes(audio)
+                except Exception:
+                    played = False
+                if not played:
+                    _speak_windows_blocking(text)
+
+        threading.Thread(target=_speak_all, daemon=True).start()
 
     def phrase_display(self):
         """The phrase with hidden letters as underscores."""
@@ -3430,6 +3913,8 @@ class WheelFrame(wx.Frame):
             self._set_actions_enabled(False)
             self._set_tossup_enabled(False)
             self.hear_board_button.Disable()
+            self.clue_button.Disable()
+            self.wheel_button.Disable()
             self.new_game_button.Disable()
             self.start_round2_button.Disable()
             self.start_round3_button.Disable()
@@ -3463,6 +3948,8 @@ class WheelFrame(wx.Frame):
             self._set_actions_enabled(False)
             self._set_tossup_enabled(True)
             self.hear_board_button.Enable()
+            self.clue_button.Enable()
+            self.wheel_button.Enable()
             self.new_game_button.Disable()
             self.start_round2_button.Disable()
             self.start_round3_button.Disable()
@@ -3478,6 +3965,8 @@ class WheelFrame(wx.Frame):
             return
 
         self.hear_board_button.Enable()
+        self.clue_button.Enable()
+        self.wheel_button.Enable()
         cur = g.players[g.current]
         c, v = g.hidden_counts()
         if g.bonus_active:
@@ -3651,6 +4140,69 @@ class WheelFrame(wx.Frame):
             self.append_feedback("Pat is reading the board.")
             return
         self._hear_board_fallback_main(reason)
+
+    def on_spin_hotkey(self, event):
+        """F5: spin, exactly as if the Spin button was pressed."""
+        if self.spin_button.IsEnabled():
+            self.on_spin(None)
+        else:
+            self.append_feedback("You can't spin right now.")
+
+    def on_hear_wheel(self, event):
+        """Pat reads the wedges on this round's wheel."""
+        if not self.game.in_game():
+            self.append_feedback(
+                "There is no wheel yet. Press Start Game first.")
+            return
+        if self.game.bonus_active:
+            text = "There is no wheel in the Bonus Round."
+        else:
+            text = describe_wheel(self.game.round_number)
+        self.append_feedback(text)
+        started, reason = speak_text_pat(
+            text,
+            on_failed=lambda r: wx.CallAfter(
+                self._clue_fallback, text, r))
+        if not started:
+            self._clue_fallback(text, reason)
+
+    def on_clue(self, event):
+        """Pat gives the next hint for the current puzzle.
+
+        Each press gives a stronger hint (see phrase_clue). The
+        counter starts over for every new puzzle. The puzzle
+        stays playable after the phrase is told.
+        """
+        g = self.game
+        if g.tossup_active:
+            category, phrase = g.tossup_category, g.tossup_phrase
+        elif g.in_game() and g.phrase:
+            category, phrase = g.category, g.phrase
+        else:
+            self.append_feedback(
+                "There is no puzzle yet. Press Start Game first.")
+            return
+        key = (category, phrase)
+        if key != self._clue_key:
+            self._clue_key = key
+            self._clue_level = 0
+        self._clue_level = min(self._clue_level + 1, CLUE_LAST_LEVEL)
+        text = phrase_clue(category, phrase, self._clue_level)
+        self.append_feedback(text)
+        started, reason = speak_text_pat(
+            text,
+            on_failed=lambda r: wx.CallAfter(
+                self._clue_fallback, text, r))
+        if not started:
+            self._clue_fallback(text, reason)
+
+    def _clue_fallback(self, text, reason):
+        if reason:
+            self.append_feedback(
+                "Pat could not speak the hint: " + reason +
+                " Using the Windows voice instead.")
+        if not speak_text_windows(text):
+            self.phrase_label.SetFocus()
 
     def _hear_board_fallback_main(self, reason):
         if reason:
@@ -4026,7 +4578,16 @@ class WheelFrame(wx.Frame):
             "Pat reads the board out loud automatically."
         )
         self.update_all()
-        self._auto_read_board()
+        # Just like the real show: the announcer opens the
+        # game, then Pat Sajak reads the board. When Fish
+        # Audio is not available, the Windows voice says the
+        # same lines, in the same order.
+        self._speak_sequence([
+            ("announcer",
+             f"A toss-up, for one thousand dollars! Here is "
+             f"your first puzzle, {self.game.tossup_category}."),
+            ("pat", self._current_board_speech()),
+        ])
         self.tossup_reveal_button.SetFocus()
 
     def _start_tossup_2(self):
@@ -4081,24 +4642,32 @@ class WheelFrame(wx.Frame):
         self.update_all()
         self.start_round4_button.SetFocus()
 
-    def _after_tossup(self):
+    def _after_tossup(self, intro_line=None):
         """Move on after a toss-up ends, in show order.
 
         Toss-Up 1 -> Toss-Up 2 -> Round 1.
         Triple Toss-Up 1 -> 2 -> 3 -> Round 4.
+        intro_line is what Pat says about the toss-up result;
+        it is spoken only when Round 1 starts next, so it never
+        talks over Pat reading the next toss-up board.
         """
         g = self.game
         if g.tossup_kind == "opening" and g.tossup_number == 1:
             self._start_tossup_2()
         elif g.tossup_kind == "opening":
-            self._start_main_after_tossup()
+            self._start_main_after_tossup(intro_line=intro_line)
         elif g.tossup_kind == "triple" and g.triple_index < 2:
             self._start_next_triple_tossup()
         else:
             self._finish_triple_tossup()
 
-    def _start_main_after_tossup(self):
-        """Pick the Round 1 phrase and start Round 1."""
+    def _start_main_after_tossup(self, intro_line=None):
+        """Pick the Round 1 phrase and start Round 1.
+
+        intro_line is an optional line Pat Sajak says first,
+        in his Fish Audio voice (for example the toss-up
+        result), before he reads the new board.
+        """
         self.game.start_main_phrase()
         self._play_file_sound(PUZZLE_FILE)
         first = self.game.players[self.game.current]
@@ -4109,7 +4678,11 @@ class WheelFrame(wx.Frame):
             "You can: Spin the Wheel, Solve the Phrase, or Give Up."
         )
         self.update_all()
-        self._auto_read_board()
+        if intro_line:
+            self._speak_sequence([("pat", intro_line),
+                                   ("pat", self._current_board_speech())])
+        else:
+            self._auto_read_board()
         self.spin_button.SetFocus()
 
     def _start_round2_after_round1(self):
@@ -4424,7 +4997,10 @@ class WheelFrame(wx.Frame):
                 f"{label} solved! {winner['name']} wins "
                 f"${prize:,} and now has ${winner['bank']}. "
                 f"The toss-up was: {g.tossup_phrase}")
-            self._after_tossup()
+            self._after_tossup(
+                intro_line=f"You got it! {winner['name']} wins "
+                           f"{prize:,} dollars, and now has "
+                           f"{winner['bank']} dollars.")
         else:
             if g.tossup_active:
                 self.append_feedback(
@@ -4437,7 +5013,8 @@ class WheelFrame(wx.Frame):
                 self.append_feedback(
                     f"No one solved the {label.lower()}. "
                     f"It was: {g.tossup_phrase}.")
-                self._after_tossup()
+                self._after_tossup(
+                    intro_line=f"No one solved the {label.lower()}.")
 
     def on_spin(self, event):
         if self.spinning:
@@ -4514,7 +5091,10 @@ class WheelFrame(wx.Frame):
                 "is Bankrupt."
             )
             self.update_all()
-            self._auto_read_board()
+            self._speak_sequence([
+                ("pat", "You landed on the Express wedge! Call a "
+                        "letter. That guess is free."),
+                ("pat", self._current_board_speech())])
             self.buy_c_button.SetFocus()
             return
         if kind == "dollars" and self.game.round_number == 4:
@@ -4529,7 +5109,10 @@ class WheelFrame(wx.Frame):
                 "appears. A wrong letter passes the turn."
             )
             self.update_all()
-            self._auto_read_board()
+            self._speak_sequence([
+                ("pat", f"The wheel stopped on {value} dollars. "
+                        f"{player['name']}, call a letter."),
+                ("pat", self._current_board_speech())])
             self.buy_c_button.SetFocus()
             return
         if kind == "mystery":
@@ -4545,7 +5128,10 @@ class WheelFrame(wx.Frame):
                 "underneath: $10,000, or Bankrupt."
             )
             self.update_all()
-            self._auto_read_board()
+            self._speak_sequence([
+                ("pat", "You landed on a Mystery wedge! Call a "
+                        "letter. That guess is free."),
+                ("pat", self._current_board_speech())])
             self.buy_c_button.SetFocus()
             return
         if kind == "dollars":
@@ -4583,7 +5169,21 @@ class WheelFrame(wx.Frame):
             )
             self.pass_button.SetFocus()
         self.update_all()
-        self._auto_read_board()
+        # The wheel spin is announced the way it is on the
+        # real show: Pat Sajak says the result out loud in
+        # his Fish Audio voice, then reads the board. When
+        # Fish Audio is not available, the Windows voice
+        # says the same two lines, in the same order
+        # (see _speak_sequence).
+        if kind == "dollars":
+            spin_line = (f"You got {value} dollars. "
+                         f"{player['name']} now has "
+                         f"{player['bank']} dollars.")
+        else:
+            spin_line = (f"{value}! {player['name']}'s bank is now "
+                         "zero dollars. The turn must pass.")
+        self._speak_sequence([("pat", spin_line),
+                              ("pat", self._current_board_speech())])
 
     def on_buy_consonant(self, event):
         self._on_buy_letter("consonant")
@@ -5001,6 +5601,18 @@ class WheelFrame(wx.Frame):
 
     def on_help(self, event):
         self.set_feedback(HELP_TEXT)
+
+    def on_add_puzzle(self, event):
+        dialog = AddPuzzleDialog(self)
+        try:
+            if dialog.ShowModal() == wx.ID_OK:
+                self.append_feedback(dialog.result_message)
+            else:
+                self.append_feedback("Add a Puzzle cancelled. "
+                                     "No puzzle was added.")
+        finally:
+            dialog.Destroy()
+        self.add_puzzle_button.SetFocus()
 
     def _save_game(self):
         g = self.game

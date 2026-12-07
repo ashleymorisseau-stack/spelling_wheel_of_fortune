@@ -83,10 +83,10 @@ check("chant volume is the pygame maximum, not over 1.0",
       0.0 <= wof.CHANT_VOLUME <= 1.0)
 check("chant is still first in the intro, alone",
       wof.INTRO_STEPS[0][1] == wof.CHANT_FILE)
-check("intro order is still chant/theme/clapping/announcer/Pat",
+check("intro order is still chant/theme/announcer/clapping/Pat",
       [f for _d, f in wof.INTRO_STEPS] == [
           "chant.mp3", "Theme Song 30 Seconds.mp3",
-          "Clapping.mp3", "Announcer Opening.mp3",
+          "Announcer Opening.mp3", "Clapping.mp3",
           "Host Pat Sajak Welcome.mp3"])
 check("_play_file_sound accepts a volume argument",
       "volume" in inspect.signature(

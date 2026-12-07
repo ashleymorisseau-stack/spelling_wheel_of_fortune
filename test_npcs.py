@@ -115,13 +115,12 @@ check("announcer voice id is Charlie Sheen",
 # 2. The announcer is untouched: same file, same intro step.
 check("announcer file is Announcer Opening.mp3",
       wof.ANNOUNCER_FILE == "Announcer Opening.mp3")
-check("intro still has chant, theme, clapping, announcer, Pat",
+check("intro still has chant, theme, announcer, clapping, Pat",
       [f for _d, f in wof.INTRO_STEPS] == [
-          wof.CHANT_FILE, wof.THEME_SONG_FILE, wof.CLAPPING_FILE,
-          wof.ANNOUNCER_FILE, wof.HOST_FILE])
-check("announcer still plays 2 seconds after clapping, "
-      "8 seconds into the intro",
-      wof.INTRO_STEPS[3] == (2000, wof.ANNOUNCER_FILE))
+          wof.CHANT_FILE, wof.THEME_SONG_FILE, wof.ANNOUNCER_FILE,
+          wof.CLAPPING_FILE, wof.HOST_FILE])
+check("announcer plays 2 seconds into the theme song",
+      wof.INTRO_STEPS[2] == (2000, wof.ANNOUNCER_FILE))
 check("Pat welcome is still last in the intro",
       wof.INTRO_STEPS[-1][1] == wof.HOST_FILE)
 

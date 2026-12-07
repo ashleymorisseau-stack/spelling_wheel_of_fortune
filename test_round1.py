@@ -71,11 +71,13 @@ def check(name, cond):
     print("ok - " + name)
 
 
-# 1. Intro order unchanged: chant, theme, clapping, announcer, Pat.
+# 1. Intro order: chant, theme, announcer, clapping, Pat.
+#    The announcer speaks while the theme plays, then the
+#    audience claps, as in the real show's opening.
 steps = [f for _d, f in wof.INTRO_STEPS]
-check("intro order is chant/theme/clapping/announcer/Pat",
+check("intro order is chant/theme/announcer/clapping/Pat",
       steps == ["chant.mp3", "Theme Song 30 Seconds.mp3",
-                "Clapping.mp3", "Announcer Opening.mp3",
+                "Announcer Opening.mp3", "Clapping.mp3",
                 "Host Pat Sajak Welcome.mp3"])
 
 # 2. Round 1 wheel values: 24 wedges, mostly $500-$900, top $2,500.
