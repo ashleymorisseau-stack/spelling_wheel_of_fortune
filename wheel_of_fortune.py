@@ -46,7 +46,9 @@ use. It follows the same NVDA-first design as spelling_test.py:
   The game does NOT auto-start after the intro; Ashley, the
   contestant, presses Start Game herself.
   The Next Scene Groove was removed at Ashley's request
-  and does not play anywhere in the game. Buying a vowel plays a soft bell, then a
+  and does not play anywhere in the game. The real show's
+  next-scene sound, Sounds/Next scene.mp3, plays after
+  Rounds 1 to 4 are solved, once End Credits is done. Buying a vowel plays a soft bell, then a
   cash-register cha-ching. A vowel costs $100; a consonant
   costs $250. Solving plays Sounds/Solve Music.mp3
   (23 seconds) when the Solve the Phrase dialog opens.
@@ -1245,6 +1247,11 @@ ANNOUNCER_FILE = "Announcer Opening.mp3"
 HOST_FILE = "Host Pat Sajak Welcome.mp3"
 # Next Scene Groove was removed at Ashley's request
 # 2026-11-30: it does not play anywhere in the game now.
+# Next scene, 2026-12-07: Ashley's real Wheel of Fortune
+# next-scene sound (2.5 seconds). It plays after Rounds 1
+# to 4 are solved, once End Credits (5.2 seconds) is done.
+NEXT_SCENE_FILE = "Next scene.mp3"
+END_CREDITS_MS = 5300
 BUY_VOWEL_BELL_FILE = "Buy Vowel Bell.mp3"
 BUY_VOWEL_CHA_CHING_FILE = "Buy Vowel Cha Ching.mp3"
 CLAPPING_FILE = "Clapping.mp3"
@@ -3689,6 +3696,28 @@ class WheelFrame(wx.Frame):
             "did not play.")
         return False
 
+    def _play_round_end_sounds(self):
+        """Sounds for the end of Rounds 1 to 4, after a solve.
+
+        End Credits plays first, then the real show's
+        next-scene sound (Next scene.mp3) once End Credits is
+        done. If End Credits cannot play, the next-scene sound
+        plays right away. The next-scene sound is skipped if
+        the next round has already been started by then.
+        """
+        if not 1 <= self.game.round_number <= 4:
+            self._play_file_sound(END_CREDITS_FILE)
+            return
+
+        def _next_scene():
+            if self.game.round_over and not self.game.tossup_active:
+                self._play_file_sound(NEXT_SCENE_FILE)
+
+        if self._play_file_sound(END_CREDITS_FILE):
+            wx.CallLater(END_CREDITS_MS, _next_scene)
+        else:
+            _next_scene()
+
     def _stop_file_sound(self, filename):
         """Stop one file sound if it is still playing."""
 
@@ -4451,7 +4480,7 @@ class WheelFrame(wx.Frame):
         elif action == "solve":
             if result.get("solved"):
                 self.sound.play("win")
-                self._play_file_sound(END_CREDITS_FILE)
+                self._play_round_end_sounds()
                 winner = g.players[g.round_winner]
                 line = f"{name} solved Round {g.round_number}!"
                 self.append_feedback(
@@ -4510,6 +4539,8 @@ class WheelFrame(wx.Frame):
                 self.new_game_button.SetFocus()
             else:
                 line = f"{name} did not solve the Bonus Round."
+                # End of the show: the outro plays, won or lost.
+                self._play_file_sound(END_CREDITS_FILE)
                 self.append_feedback(
                     f"{line} The phrase was: {g.phrase}. "
                     "That is the end of the game. Press New Game "
@@ -4925,6 +4956,10 @@ class WheelFrame(wx.Frame):
         else:
             if not self._play_file_sound(WRONG_FILE):
                 self.sound.play("boop")
+            # End of the show: the outro (End Credits) plays,
+            # won or lost, once the wrong-answer sound (2.4 s)
+            # is done.
+            wx.CallLater(2500, self._play_file_sound, END_CREDITS_FILE)
             if elapsed > 10:
                 reason = ("The 10 seconds ran out.")
             else:
@@ -5503,8 +5538,10 @@ class WheelFrame(wx.Frame):
             # round ends cleanly here; the next round's Start
             # button is the way on.
             # The Next Scene Groove was removed at Ashley's
-            # request, so End Credits plays now, directly.
-            self._play_file_sound(END_CREDITS_FILE)
+            # request. End Credits plays now, then the real
+            # show's next-scene sound (see
+            # _play_round_end_sounds).
+            self._play_round_end_sounds()
             winner = g.players[g.round_winner]
             round_no = g.round_number
             if round_no == 1:
