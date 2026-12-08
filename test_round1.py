@@ -106,42 +106,119 @@ check("toss-up winner starts Round 1", g.current == 1)
 check("Round 1 phrase is set", bool(g.phrase))
 check("Round 1 state is not_spun", g.state() == "not_spun")
 
-# 4. Spin works in Round 1, values are Round 1 values.
+# 4. Spin works in Round 1, values are Round 1 values. Real
+# show: the spin pays nothing yet; it waits for the consonant.
 bank_before = g.players[1]["bank"]
 kind, value = g.spin()
 check("spin returns dollars or special", kind in ("dollars", "special"))
 if kind == "dollars":
     check("spin dollar value is a Round 1 wedge",
           value in dollars)
-    check("spin adds the wedge value to the bank",
-          g.players[1]["bank"] == bank_before + value)
+    check("spin pays nothing until the consonant call",
+          g.players[1]["bank"] == bank_before)
+    check("spin value waits for its consonant call",
+          g.spin_value == value)
+    check("state is spun while the call waits", g.state() == "spun")
+    check("spin refused while the call waits",
+          g.spin() == ("none", 0))
+    check("vowel refused while the call waits",
+          g.buy_vowel("A") is None)
 else:
     check("special spin wipes the bank",
           g.players[1]["bank"] == 0)
     check("special spin forces a pass", g.must_pass)
     g.pass_turn()
     check("pass moves to next player", g.current == 2)
-    g.current = 1
-    g.must_pass = False
-    g.spun = False
+g.current = 1
+g.must_pass = False
+g.spun = False
+g.spin_value = 0
 
-# 5. Buying with too little money is refused, bank never below $0.
-g.players[g.current]["bank"] = 50
-check("buy consonant refused under $250",
-      g.buy_consonant("T") is None)
-check("bank unchanged after refused consonant",
-      g.players[g.current]["bank"] == 50)
-check("buy vowel refused under $100",
+
+def _force_spin(game, wedge):
+    """Force the next spin to land on one wedge."""
+    orig = wof.random.choice
+    wof.random.choice = lambda seq: wedge
+    try:
+        return game.spin()
+    finally:
+        wof.random.choice = orig
+
+
+present_consonant = next(ch for ch in g.phrase
+                         if ch != " " and ch not in wof.VOWELS)
+absent_consonant = next(ch for ch in "BCDFGHJKLMNPQRSTVWXYZ"
+                        if ch not in g.phrase)
+
+# 5. Real-show prices: a consonant needs a spin, a vowel is $250.
+g.players[g.current]["bank"] = 200
+check("consonant refused with no spin waiting",
+      g.buy_consonant(present_consonant) is None)
+check("vowel refused under $250",
       g.buy_vowel("A") is None)
-check("bank unchanged after refused vowel",
-      g.players[g.current]["bank"] == 50)
-g.players[g.current]["bank"] = 1000
+check("bank unchanged after refused letters",
+      g.players[g.current]["bank"] == 200)
 
-# 6. Buying a letter that is in the phrase reveals it.
-letter = next(ch for ch in g.phrase if ch != " ")
-count = g.buy_consonant(letter) if letter not in wof.VOWELS \
-    else g.buy_vowel(letter)
-check("buying a present letter reveals at least one", count >= 1)
+# 6. Spin $600, call a consonant that is there: free, and it
+# pays $600 for each time it appears. Then spin again.
+g.players[g.current]["bank"] = 0
+_force_spin(g, 600)
+hidden = sum(1 for ch, rev in zip(g.phrase, g.positions_revealed)
+             if ch == present_consonant and not rev)
+count = g.buy_consonant(present_consonant)
+check("present consonant reveals every copy", count == hidden)
+check("consonant call pays the spin value per letter",
+      g.players[g.current]["bank"] == 600 * count)
+check("consonant call ends the spin", g.spin_value == 0)
+check("after a good call, the turn goes on", not g.must_pass)
+check("after a good call, state is back to not_spun",
+      g.state() == "not_spun")
+
+# 7. A consonant already called loses the turn, pays nothing.
+bank_before = g.players[g.current]["bank"]
+_force_spin(g, 900)
+check("already-called consonant reveals none",
+      g.buy_consonant(present_consonant) == 0)
+check("already-called consonant is flagged",
+      g.last_call_repeated)
+check("already-called consonant loses the turn", g.must_pass)
+check("already-called consonant pays nothing",
+      g.players[g.current]["bank"] == bank_before)
+g.pass_turn()
+g.current = 1
+
+# 8. A consonant that is not there loses the turn, pays nothing.
+bank_before = g.players[g.current]["bank"]
+_force_spin(g, 700)
+check("absent consonant reveals none",
+      g.buy_consonant(absent_consonant) == 0)
+check("absent consonant loses the turn", g.must_pass)
+check("absent consonant pays nothing",
+      g.players[g.current]["bank"] == bank_before)
+check("spin refused once the turn is lost", g.spin() == ("none", 0))
+g.pass_turn()
+g.current = 1
+
+# 9. Vowels cost $250 and need no spin; a missing vowel still
+# costs $250 and loses the turn.
+g.players[g.current]["bank"] = 1000
+absent_vowel = next((v for v in "AEIOU" if v not in g.phrase), None)
+present_vowel = next((v for v in "AEIOU"
+                      if v in g.phrase and v not in g.letters_on_board),
+                     None)
+if present_vowel is not None:
+    check("present vowel reveals at least one",
+          g.buy_vowel(present_vowel) >= 1)
+    check("vowel costs $250", g.players[g.current]["bank"] == 750)
+    check("good vowel keeps the turn", not g.must_pass)
+if absent_vowel is not None:
+    before = g.players[g.current]["bank"]
+    check("absent vowel reveals none", g.buy_vowel(absent_vowel) == 0)
+    check("absent vowel still costs $250",
+          g.players[g.current]["bank"] == before - 250)
+    check("absent vowel loses the turn", g.must_pass)
+    g.pass_turn()
+    g.current = 1
 
 # 7. Pat's board text never contains hidden letters.
 speech = wof.describe_board(g.category, g.phrase,

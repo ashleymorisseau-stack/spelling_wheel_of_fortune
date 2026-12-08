@@ -143,12 +143,18 @@ check("no Express wedge waiting at Round 3 start",
       not g.express_pending and not g.express_active)
 check("no prize won at Round 3 start", not g.prize_won)
 
-# 3. A normal Round 3 spin uses Round 3 values.
+# 3. A normal Round 3 spin uses Round 3 values, and (real show)
+# pays nothing until the consonant call.
 bank_before = g.players[1]["bank"]
 kind, value = _force_spin(g, 700)
 check("forced $700 spin returns dollars", (kind, value) == ("dollars", 700))
-check("Round 3 spin adds the wedge value",
-      g.players[1]["bank"] == bank_before + 700)
+check("Round 3 spin pays nothing until the consonant call",
+      g.players[1]["bank"] == bank_before)
+consonant = next(ch for ch in g.phrase
+                 if ch != " " and ch not in wof.VOWELS)
+count = g.buy_consonant(consonant)
+check("Round 3 consonant pays $700 per letter",
+      g.players[1]["bank"] == bank_before + 700 * count)
 
 # 4. Express wedge: land, guess a letter, play Express.
 g2 = _play_to_round3()

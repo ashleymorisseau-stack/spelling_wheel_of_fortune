@@ -139,12 +139,14 @@ check("Round 2 state is not_spun", g.state() == "not_spun")
 check("no Mystery wedge waiting at Round 2 start",
       g.mystery_pending is None)
 
-# 3. A normal Round 2 spin uses Round 2 values.
+# 3. A normal Round 2 spin uses Round 2 values, and (real show)
+# pays nothing until the consonant call.
 bank_before = g.players[1]["bank"]
 kind, value = _force_spin(g, 700)
 check("forced $700 spin returns dollars", (kind, value) == ("dollars", 700))
-check("Round 2 spin adds the wedge value",
-      g.players[1]["bank"] == bank_before + 700)
+check("Round 2 spin pays nothing until the consonant call",
+      g.players[1]["bank"] == bank_before)
+check("Round 2 spin value waits for its call", g.spin_value == 700)
 
 # 4. Mystery wedge: $10,000, take $1,000 per letter.
 g2 = _play_to_round2()
@@ -222,24 +224,29 @@ check("wrong Mystery letter does not pass the turn",
 check("Mystery cannot be resolved after a wrong letter",
       g5.resolve_mystery("take") is None)
 
-# 8. Normal Round 2 buys still charge and refuse when broke.
+# 8. Normal Round 2 letters, real-show rules: a consonant needs
+# a spin and pays the spin value per letter; a vowel is $250.
 g6 = _play_to_round2()
 g6.players[1]["bank"] = 50
-check("Round 2 buy consonant refused under $250",
+check("Round 2 consonant refused with no spin waiting",
       g6.buy_consonant("T") is None)
-check("Round 2 buy vowel refused under $100",
+check("Round 2 buy vowel refused under $250",
       g6.buy_vowel("A") is None)
-g6.players[1]["bank"] = 1000
-letter = _first_letter(g6)
-before = g6.players[1]["bank"]
-if letter in wof.VOWELS:
-    assert g6.buy_vowel(letter) >= 1
-    check("Round 2 buy vowel charges $100",
-          g6.players[1]["bank"] == before - 100)
-else:
-    assert g6.buy_consonant(letter) >= 1
-    check("Round 2 buy consonant charges $250",
-          g6.players[1]["bank"] == before - 250)
+consonant = next(ch for ch in g6.phrase
+                 if ch != " " and ch not in wof.VOWELS)
+_force_spin(g6, 700)
+count = g6.buy_consonant(consonant)
+assert count >= 1
+check("Round 2 consonant pays $700 per letter",
+      g6.players[1]["bank"] == 50 + 700 * count)
+vowel = next((v for v in "AEIOU"
+              if v in g6.phrase and v not in g6.letters_on_board), None)
+if vowel is not None:
+    before = g6.players[1]["bank"]
+    if before >= 250:
+        assert g6.buy_vowel(vowel) >= 1
+        check("Round 2 buy vowel charges $250",
+              g6.players[1]["bank"] == before - 250)
 
 # 9. Solving ends Round 2 only, not the whole game.
 g7 = _play_to_round2()

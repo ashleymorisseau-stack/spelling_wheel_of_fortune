@@ -217,6 +217,7 @@ import io
 import json
 import math
 import os
+import queue
 import random
 import re
 import struct
@@ -498,6 +499,52 @@ def phrase_clue(category, phrase, level):
             "Press Solve the Phrase and type it in.")
 
 
+# ---------------------------------------------------------------------------
+# One speech line for every voice. Pat, the announcer, Vanna, the
+# NPCs and the Windows voice all wait their turn here, so two
+# voices (for example two Pat lines) never talk at the same time.
+# Lines are spoken in the order they were asked for. A line whose
+# exact text is already waiting is not queued a second time.
+# ---------------------------------------------------------------------------
+_speech_queue = queue.Queue()
+_speech_waiting = set()
+_speech_lock = threading.Lock()
+_speech_worker_started = False
+
+
+def _speech_worker():
+    while True:
+        job, key = _speech_queue.get()
+        with _speech_lock:
+            _speech_waiting.discard(key)
+        try:
+            job()
+        except Exception:
+            pass
+
+
+def _enqueue_speech(job, key):
+    """Queue job (a function that speaks and waits until done).
+
+    Returns True when it is queued, or when the same line (key)
+    is already waiting. Never raises.
+    """
+    global _speech_worker_started
+    try:
+        with _speech_lock:
+            if key in _speech_waiting:
+                return True
+            _speech_waiting.add(key)
+            if not _speech_worker_started:
+                threading.Thread(target=_speech_worker,
+                                 daemon=True).start()
+                _speech_worker_started = True
+        _speech_queue.put((job, key))
+        return True
+    except Exception:
+        return False
+
+
 def speak_text_windows(text):
     """Speak text with the built-in Windows voice, if on Windows.
 
@@ -521,12 +568,8 @@ def speak_text_windows(text):
     """
     if sys.platform != "win32" or not text:
         return False
-    try:
-        threading.Thread(target=_speak_windows_blocking,
-                         args=(text,), daemon=True).start()
-        return True
-    except Exception:
-        return False
+    return _enqueue_speech(lambda: _speak_windows_blocking(text),
+                           ("windows", text))
 
 
 def _speak_windows_blocking(text):
@@ -655,6 +698,15 @@ VANNA_SAMPLE_FILE = "miranda-cosgrove-vanna-wheel-sample.mp3"
 # Consonants and vowels are kept separate so an NPC can buy
 # the right kind of letter for the money it has.
 NPC_CONSONANT_ORDER = "RSTLNC DPMHGBFYWKVXZJQ".replace(" ", "")
+
+# Real-show prices: calling a consonant after a money spin is
+# free (it wins the spin amount for each time the letter
+# appears); a vowel costs $250 and needs no spin.
+VOWEL_COST = 250
+
+# Real show: a lost turn passes by itself. Wait this long (ms)
+# first, so the reason is heard before the next turn starts.
+AUTO_PASS_DELAY_MS = 2500
 NPC_VOWEL_ORDER = "EAOIU"
 FISH_AUDIO_KEY_FILE = "fish_audio_key.txt"
 FISH_AUDIO_TTS_URL = "https://api.fish.audio/v1/tts"
@@ -1031,12 +1083,10 @@ def _fish_speak(text, reference_id, voice_name, on_failed=None,
             except Exception:
                 pass
 
-    try:
-        threading.Thread(target=_run, daemon=True).start()
+    if _enqueue_speech(_run, ("fish", reference_id, text)):
         return (True, None)
-    except Exception:
-        return (False, voice_name + "'s voice could not start - using "
-                           "the Windows voice for now")
+    return (False, voice_name + "'s voice could not start - using "
+                       "the Windows voice for now")
 
 
 def speak_text_fish(text, reference_id, on_failed=None, on_done=None,
@@ -1427,6 +1477,11 @@ class WheelGame:
         self.current = 0
         self.spun = False           # has the current player spun this turn
         self.must_pass = False      # bankrupt / bankruptcy / wrong solve
+        # Real-show turn: the money spin waiting for its free
+        # consonant call (0 = none waiting). See spin() and
+        # buy_consonant().
+        self.spin_value = 0
+        self.last_call_repeated = False
         self.game_over = False
         self.winner = None          # player index, or None
         # Round 1 tracking: Round 1 is a proper separate round.
@@ -1539,6 +1594,12 @@ class WheelGame:
     def _new_phrase(self):
         """Clear the guessed-letter list for a new phrase."""
         self.guessed_letters = set()
+        # Real-show turn: the amount the last money spin landed
+        # on, waiting for its consonant call (0 when no call is
+        # waiting), and whether the last call was a letter that
+        # had already been called (which loses the turn).
+        self.spin_value = 0
+        self.last_call_repeated = False
 
     def start_game(self, names):
         # Start Game now starts a toss-up first, then the
@@ -1883,56 +1944,64 @@ class WheelGame:
                     "count": 0 if count is None else count,
                     "bank": self.players[player_index]["bank"],
                     "speedup": True}
+        # --- Real-show normal turn. A money spin waiting for
+        # its call: call the most likely consonant (free).
+        if self.spin_value > 0:
+            letter = self.npc_next_consonant()
+            if letter is None:
+                self.pass_turn()
+                return {"action": "pass", "player": player_index,
+                        "name": name, "reason": "no_letter"}
+            count = self.buy_consonant(letter)
+            return {"action": "buy", "player": player_index,
+                    "name": name, "letter": letter,
+                    "count": 0 if count is None else count,
+                    "bank": self.players[player_index]["bank"]}
         # --- Almost solved: solve from a nearly full board.
         if self.npc_should_solve():
             solved = self.attempt_solve(self.phrase)
             return {"action": "solve", "player": player_index,
                     "name": name, "solved": solved}
-        # --- Normal turn: spin first, then buy one letter.
-        if not self.spun:
-            kind, value = self.spin()
-            return {"action": "spin", "player": player_index,
-                    "name": name, "kind": kind, "value": value}
-        letter = self.npc_next_letter()
-        if letter is None:
-            self.pass_turn()
-            return {"action": "pass", "player": player_index,
-                    "name": name, "reason": "no_letter"}
+        consonants_left, vowels_left = self.hidden_counts()
         bank = self.players[player_index]["bank"]
-        if letter in VOWELS:
-            if bank < 100:
-                self.pass_turn()
-                return {"action": "pass", "player": player_index,
-                        "name": name, "reason": "cannot_afford"}
-            count = self.buy_vowel(letter)
-        else:
-            if bank < 250:
-                # Try a vowel instead, if one is left and
-                # affordable; otherwise pass the turn.
-                vowel = None
-                for cand in NPC_VOWEL_ORDER:
-                    if cand not in self.letters_on_board \
-                            and cand not in self.guessed_letters:
-                        vowel = cand
-                        break
-                if vowel is not None and bank >= 100:
-                    count = self.buy_vowel(vowel)
-                    return {"action": "buy", "player": player_index,
-                            "name": name, "letter": vowel,
-                            "count": 0 if count is None else count,
-                            "bank": self.players[player_index]["bank"]}
-                self.pass_turn()
-                return {"action": "pass", "player": player_index,
-                        "name": name, "reason": "cannot_afford"}
-            count = self.buy_consonant(letter)
-        if count is None:
+        # --- No consonants left: buy a vowel, or solve.
+        if consonants_left == 0:
+            vowel = self.npc_next_vowel()
+            if vowels_left > 0 and vowel is not None \
+                    and bank >= VOWEL_COST:
+                count = self.buy_vowel(vowel)
+                return {"action": "buy", "player": player_index,
+                        "name": name, "letter": vowel,
+                        "count": 0 if count is None else count,
+                        "bank": self.players[player_index]["bank"]}
+            solved = self.attempt_solve(self.phrase)
+            return {"action": "solve", "player": player_index,
+                    "name": name, "solved": solved}
+        # --- Otherwise spin; the consonant call is the next step.
+        kind, value = self.spin()
+        if kind == "none":
             self.pass_turn()
             return {"action": "pass", "player": player_index,
-                    "name": name, "reason": "cannot_afford"}
-        return {"action": "buy", "player": player_index,
-                "name": name, "letter": letter,
-                "count": count,
-                "bank": self.players[player_index]["bank"]}
+                    "name": name, "reason": "must_pass"}
+        return {"action": "spin", "player": player_index,
+                "name": name, "kind": kind, "value": value}
+
+    def npc_next_consonant(self):
+        """The next consonant an NPC should call, by frequency,
+        skipping letters already called. None if all are called."""
+        for letter in "TNSHRDLCMWFGYPBVKJXQZ":
+            if letter not in self.letters_on_board \
+                    and letter not in self.guessed_letters:
+                return letter
+        return None
+
+    def npc_next_vowel(self):
+        """The next vowel an NPC should buy, skipping ones called."""
+        for letter in NPC_VOWEL_ORDER:
+            if letter not in self.letters_on_board \
+                    and letter not in self.guessed_letters:
+                return letter
+        return None
 
     def start_tossup(self, number=1, kind="opening"):
         """Pick a toss-up phrase and start the toss-up.
@@ -2346,6 +2415,17 @@ class WheelGame:
             return "revealed"
         if not self.spun:
             return "not_spun"
+        # A money spin that has been answered with its consonant
+        # call is finished: the player may spin again, buy a
+        # vowel, or solve, exactly as before spinning. A spin is
+        # still "spun" while its consonant call is waiting, or
+        # while a Mystery / Express wedge or the Round 4 speed-up
+        # is in play.
+        if self.spin_value <= 0 and not self.mystery_pending \
+                and not self.express_pending and not self.express_active \
+                and not (self.round_number == 4 and self.speedup_active
+                         and self.speedup_value > 0):
+            return "not_spun"
         return "spun"
 
     def host_spin(self):
@@ -2407,6 +2487,14 @@ class WheelGame:
                 or self.tossup_active or self.mystery_pending \
                 or self.express_pending or self.express_active:
             return ("none", 0)
+        # Real show: a money spin must be answered with a
+        # consonant call before the wheel can be spun again,
+        # and the wheel cannot be spun once every consonant
+        # is showing.
+        if self.spin_value > 0:
+            return ("none", 0)
+        if self.hidden_counts()[0] == 0:
+            return ("none", 0)
         self.spins += 1
         space = random.choice(wheel_spaces_for_round(self.round_number))
         if isinstance(space, str) and space.startswith("MYSTERY"):
@@ -2433,7 +2521,10 @@ class WheelGame:
             self.spun = True
             self.must_pass = True
             return ("special", space)
-        self.players[self.current]["bank"] += space
+        # Real show: the spin itself pays nothing. The amount
+        # waits for the consonant call (see buy_consonant),
+        # which pays it once for each time the letter appears.
+        self.spin_value = space
         self.spun = True
         return ("dollars", space)
 
@@ -2568,11 +2659,32 @@ class WheelGame:
                 self.players[self.current]["bank"] += \
                     self.speedup_value * count
             return count
-        if self.players[self.current]["bank"] < 250:
+        # Normal play, real-show rules: the consonant call
+        # answers a money spin. It is free, and pays the spin
+        # amount once for each time the letter appears. A
+        # letter that is not in the puzzle, or one that has
+        # already been called, loses the turn. Refused (None)
+        # when no money spin is waiting for its call.
+        if self.spin_value <= 0:
             return None
-        self.players[self.current]["bank"] -= 250
+        letter = (letter or "").strip().upper()
+        if len(letter) != 1 or not letter.isalpha() or letter in VOWELS:
+            return None
+        value = self.spin_value
+        self.spin_value = 0
+        self.spun = False
         self.letters_bought += 1
-        return self._reveal(letter)
+        if letter in self.letters_on_board:
+            self.last_call_repeated = True
+            self.must_pass = True
+            return 0
+        self.last_call_repeated = False
+        count = self._reveal(letter)
+        if count == 0:
+            self.must_pass = True
+        else:
+            self.players[self.current]["bank"] += value * count
+        return count
 
     def buy_vowel(self, letter):
         """Buy a vowel for $100. Returns number of letters
@@ -2629,11 +2741,30 @@ class WheelGame:
                 self.players[self.current]["bank"] += \
                     self.speedup_value * count
             return count
-        if self.players[self.current]["bank"] < 100:
+        # Normal play, real-show rules: a vowel costs
+        # VOWEL_COST ($250) from the bank and needs no spin,
+        # but not while a money spin is still waiting for its
+        # consonant call. A vowel that is not in the puzzle,
+        # or one already called, loses the turn (the $250 is
+        # still spent).
+        if self.spin_value > 0:
             return None
-        self.players[self.current]["bank"] -= 100
+        letter = (letter or "").strip().upper()
+        if len(letter) != 1 or letter not in VOWELS:
+            return None
+        if self.players[self.current]["bank"] < VOWEL_COST:
+            return None
+        self.players[self.current]["bank"] -= VOWEL_COST
         self.letters_bought += 1
-        return self._reveal(letter)
+        if letter in self.letters_on_board:
+            self.last_call_repeated = True
+            self.must_pass = True
+            return 0
+        self.last_call_repeated = False
+        count = self._reveal(letter)
+        if count == 0:
+            self.must_pass = True
+        return count
 
     def bonus_pick_consonant(self, letter):
         """Pick one Bonus Round consonant. Returns the number
@@ -2757,6 +2888,7 @@ class WheelGame:
         self.express_letter_count = 0
         self.express_active = False
         self.speedup_value = 0
+        self.spin_value = 0
         if normalize_phrase(text) == self.phrase:
             self.round_over = True
             self.round_winner = self.current
@@ -2781,6 +2913,8 @@ class WheelGame:
         self.express_letter_count = 0
         self.express_active = False
         self.speedup_value = 0
+        self.spin_value = 0
+        self.last_call_repeated = False
         self.current = (self.current + 1) % len(self.players)
         self.spun = False
         self.must_pass = False
@@ -2795,15 +2929,21 @@ class LetterDialog(wx.Dialog):
 
     def __init__(self, parent, kind):
         self.kind = kind
-        super().__init__(parent, title="Buy a " + kind,
+        title = ("Call a consonant" if kind == "consonant"
+                 else "Buy a " + kind)
+        super().__init__(parent, title=title,
                          style=wx.DEFAULT_DIALOG_STYLE)
-        self.SetName("Buy a " + kind + " dialog")
+        self.SetName(title + " dialog")
         sizer = wx.BoxSizer(wx.VERTICAL)
         if kind == "consonant":
             prompt = ("Type one consonant (any letter except A, E, I, O, U). "
-                      "Cost: $250.")
+                      "It is free: you win the spin amount for each time "
+                      "it appears. A letter that is not there, or already "
+                      "called, loses your turn.")
         else:
-            prompt = "Type one vowel: A, E, I, O, or U. Cost: $100."
+            prompt = ("Type one vowel: A, E, I, O, or U. Cost: $250. "
+                      "A vowel that is not there, or already called, "
+                      "loses your turn.")
         label = wx.StaticText(self, label=prompt)
         label.SetName("Letter instructions")
         sizer.Add(label, 0, wx.ALL, 10)
@@ -3394,31 +3534,42 @@ class WheelFrame(wx.Frame):
         self.spin_button.Bind(wx.EVT_BUTTON, self.on_spin)
         sizer.Add(self.spin_button, 0, wx.ALL, 8)
         # F5 spins the wheel from anywhere in the window, but only
-        # when the Spin button itself could be pressed.
+        # when the Spin button itself could be pressed. On a
+        # Surface Laptop, F5 sends Play/Pause unless Fn is held
+        # (or Fn lock is on), so Control+Space spins too: it is
+        # not on the media-key row.
         self._spin_hotkey_id = wx.NewIdRef()
         self.Bind(wx.EVT_MENU, self.on_spin_hotkey,
                   id=self._spin_hotkey_id)
         self.SetAcceleratorTable(wx.AcceleratorTable([
             wx.AcceleratorEntry(
-                wx.ACCEL_NORMAL, wx.WXK_F5, self._spin_hotkey_id)]))
+                wx.ACCEL_NORMAL, wx.WXK_F5, self._spin_hotkey_id),
+            wx.AcceleratorEntry(
+                wx.ACCEL_CTRL, wx.WXK_SPACE, self._spin_hotkey_id)]))
 
-        self.buy_c_button = wx.Button(panel, label="Buy a &Consonant ($250)")
-        self.buy_c_button.SetName("Buy a Consonant")
+        self.buy_c_button = wx.Button(panel, label="Call a &Consonant")
+        self.buy_c_button.SetName("Call a Consonant")
         self.buy_c_button.SetToolTip(
-            "Buy a consonant for $250. Only after a money spin."
+            "After a money spin, call a consonant. It is free, and "
+            "you win the spin amount for each time it appears. A "
+            "letter that is not there, or already called, loses "
+            "your turn."
         )
         self.buy_c_button.Bind(wx.EVT_BUTTON, self.on_buy_consonant)
         sizer.Add(self.buy_c_button, 0, wx.ALL, 8)
 
-        self.buy_v_button = wx.Button(panel, label="Buy a &Vowel ($100)")
+        self.buy_v_button = wx.Button(panel, label="Buy a &Vowel ($250)")
         self.buy_v_button.SetName("Buy a Vowel")
         self.buy_v_button.SetToolTip(
-            "Buy a vowel for $100. Only after a money spin."
+            "Buy a vowel for $250. You do not spin for a vowel. "
+            "A vowel that is not there, or already called, loses "
+            "your turn."
         )
         self.buy_v_button.Bind(wx.EVT_BUTTON, self.on_buy_vowel)
         sizer.Add(self.buy_v_button, 0, wx.ALL, 8)
 
-        self.solve_button = wx.Button(panel, label="&Solve the Phrase")
+        # Alt+O, not Alt+S: Alt+S is Spin the Wheel.
+        self.solve_button = wx.Button(panel, label="S&olve the Phrase")
         self.solve_button.SetName("Solve the Phrase")
         self.solve_button.SetToolTip(
             "Type the whole phrase to win the game."
@@ -3426,7 +3577,8 @@ class WheelFrame(wx.Frame):
         self.solve_button.Bind(wx.EVT_BUTTON, self.on_solve)
         sizer.Add(self.solve_button, 0, wx.ALL, 8)
 
-        self.pass_button = wx.Button(panel, label="Give &Up (Pass Turn)")
+        # Alt+P, not Alt+U: Alt+U is Get a Clue.
+        self.pass_button = wx.Button(panel, label="Give U&p (Pass Turn)")
         self.pass_button.SetName("Give Up")
         self.pass_button.SetToolTip(
             "Pass the turn to the next player."
@@ -3540,7 +3692,8 @@ class WheelFrame(wx.Frame):
         sizer.Add(self.bonus_solve_button, 0, wx.ALL, 8)
         self.bonus_solve_button.Disable()
 
-        self.help_button = wx.Button(panel, label="&Help")
+        # Alt+L, not Alt+H: Alt+H is Hear the Board.
+        self.help_button = wx.Button(panel, label="He&lp")
         self.help_button.SetName("Help")
         self.help_button.Bind(wx.EVT_BUTTON, self.on_help)
         sizer.Add(self.help_button, 0, wx.ALL, 8)
@@ -3554,7 +3707,8 @@ class WheelFrame(wx.Frame):
         self.add_puzzle_button.Bind(wx.EVT_BUTTON, self.on_add_puzzle)
         sizer.Add(self.add_puzzle_button, 0, wx.ALL, 8)
 
-        self.save_button = wx.Button(panel, label="&Save Results")
+        # Alt+E, not Alt+S: Alt+S is Spin the Wheel.
+        self.save_button = wx.Button(panel, label="Save R&esults")
         self.save_button.SetName("Save Results")
         self.save_button.SetToolTip(
             "Save the game summary to a timestamped text file."
@@ -3852,7 +4006,10 @@ class WheelFrame(wx.Frame):
                 if not played:
                     _speak_windows_blocking(text)
 
-        threading.Thread(target=_speak_all, daemon=True).start()
+        # The whole sequence is one turn on the speech line, so
+        # its lines stay together and in order, and no other
+        # voice talks over them.
+        _enqueue_speech(_speak_all, ("sequence", tuple(lines)))
 
     def phrase_display(self):
         """The phrase with hidden letters as underscores."""
@@ -4069,16 +4226,26 @@ class WheelFrame(wx.Frame):
                 self.new_game_button.Enable()
         elif st == "must_pass":
             self.pass_button.Enable()
+            # Real show: a lost turn passes by itself. Ashley's
+            # lost turn passes after a short pause, so she hears
+            # why first; an NPC passes its own turn.
+            if not g.is_npc(g.current):
+                self._schedule_auto_pass()
         elif st == "revealed":
             self.solve_button.Enable()
             self.pass_button.Enable()
         elif st == "not_spun":
-            self.spin_button.Enable()
+            # Start of a turn, or after a correct consonant:
+            # spin (while consonants are left), buy a vowel
+            # ($250, no spin), or solve.
+            speedup = g.round_number == 4 and g.speedup_active
+            if c > 0 or (speedup and v > 0):
+                self.spin_button.Enable()
+            if not speedup and cur["bank"] >= VOWEL_COST and v > 0:
+                self.buy_v_button.Enable()
             self.solve_button.Enable()
             self.pass_button.Enable()
         else:  # st == "spun"
-            self.spin_button.Enable()
-            self.solve_button.Enable()
             self.pass_button.Enable()
             # A Mystery wedge guess is free, so the buy
             # buttons stay live even with a $0 bank while
@@ -4089,15 +4256,16 @@ class WheelFrame(wx.Frame):
             if g.mystery_pending or g.express_pending \
                     or g.express_active \
                     or (g.round_number == 4 and g.speedup_value > 0):
+                self.spin_button.Enable()
+                self.solve_button.Enable()
                 if c > 0:
                     self.buy_c_button.Enable()
                 if v > 0:
                     self.buy_v_button.Enable()
-            else:
-                if cur["bank"] >= 250 and c > 0:
-                    self.buy_c_button.Enable()
-                if cur["bank"] >= 100 and v > 0:
-                    self.buy_v_button.Enable()
+            elif c > 0:
+                # Real show: a money spin waits for its
+                # consonant call, and nothing else.
+                self.buy_c_button.Enable()
         # If the turn now belongs to an NPC, queue its turn.
         # _schedule_npc_turn does nothing for Ashley's turn.
         self._schedule_npc_turn()
@@ -4307,6 +4475,30 @@ class WheelFrame(wx.Frame):
         if not started:
             speak_text_windows(text)
 
+    def _schedule_auto_pass(self):
+        """Pass Ashley's lost turn by itself, after a short pause.
+
+        Real show: Bankrupt, Lose a Turn, a letter that is not
+        there or already called, and a wrong solve all pass the
+        turn without anyone pressing anything. The pause lets
+        her hear why the turn was lost first.
+        """
+        if getattr(self, "_auto_pass_scheduled", False):
+            return
+        self._auto_pass_scheduled = True
+        try:
+            wx.CallLater(AUTO_PASS_DELAY_MS, self._auto_pass)
+        except Exception:
+            self._auto_pass_scheduled = False
+
+    def _auto_pass(self):
+        self._auto_pass_scheduled = False
+        g = self.game
+        if self.spinning or not g.in_game() or g.state() != "must_pass" \
+                or g.is_npc(g.current):
+            return
+        self.on_pass(None)
+
     def _schedule_npc_turn(self):
         """Queue one NPC step, if it is an NPC's turn now."""
         if self._npc_scheduled or self.spinning:
@@ -4400,9 +4592,13 @@ class WheelFrame(wx.Frame):
                 self._play_file_sound(spin_file)
                 self.sound.play("cash")
                 line = f"{name} spun ${value}!"
-                self.append_feedback(
-                    f"{line} {name} now has "
-                    f"${g.players[result['player']]['bank']}.")
+                if g.round_number == 4:
+                    self.append_feedback(
+                        f"{line} {name} now has "
+                        f"${g.players[result['player']]['bank']}.")
+                else:
+                    self.append_feedback(
+                        f"{line} {name} calls a consonant next.")
             elif kind in ("mystery", "express"):
                 self.append_feedback(
                     f"{name} landed on a {kind} wedge! "
@@ -4433,10 +4629,13 @@ class WheelFrame(wx.Frame):
             else:
                 if not self._play_file_sound(WRONG_FILE):
                     self.sound.play("boop")
-                line = f"{name} tried {letter}, and it is not there."
+                if g.last_call_repeated:
+                    line = (f"{name} called {letter}, but it was "
+                            "already called.")
+                else:
+                    line = f"{name} tried {letter}, and it is not there."
                 self.append_feedback(
-                    f"{letter}: sorry, there is no {letter} in "
-                    f"the phrase. {name} has ${bank}.")
+                    f"{line} {name} has ${bank} and loses the turn.")
             self._speak_npc(name, line)
             if count > 0:
                 # Vanna shows the letter on the board.
@@ -4554,7 +4753,27 @@ class WheelFrame(wx.Frame):
         self._apply_name_enabling()
         event.Skip()
 
+    def _end_intro(self):
+        """Stop the intro's voices when the game starts.
+
+        The recorded Pat welcome is 66 seconds long, and the
+        announcer recording is 32. If Start Game is pressed
+        while either is playing (or before it has started),
+        Pat's Fish Audio voice would read the first board on
+        top of a recorded Pat. So the intro timer stops (no
+        later step plays) and both recorded voices stop. The
+        music is left alone.
+        """
+        try:
+            self.intro_timer.Stop()
+        except Exception:
+            pass
+        self.intro_step = len(INTRO_STEPS)
+        for filename in (ANNOUNCER_FILE, HOST_FILE):
+            self._stop_file_sound(filename)
+
     def on_start_game(self, event):
+        self._end_intro()
         self.spin_timer.Stop()
         self.spinning = False
         # NPC game (the default, box ticked): Ashley plus
@@ -5117,7 +5336,7 @@ class WheelFrame(wx.Frame):
             # the phrase the player chooses Express mode
             # ($1,000 per letter, no spinning) or normal play.
             self.append_feedback(
-                "Express wedge! Buy a consonant or a vowel "
+                "Express wedge! Call a consonant or a vowel "
                 "to guess a letter -- that guess is free. "
                 "If the letter is in the phrase, you can "
                 "play Express for $1,000 for each time it "
@@ -5155,7 +5374,7 @@ class WheelFrame(wx.Frame):
             # next letter guess is free, and if it is in
             # the phrase the player chooses Take or Turn.
             self.append_feedback(
-                "Mystery wedge! Buy a consonant or a vowel "
+                "Mystery wedge! Call a consonant or a vowel "
                 "to guess a letter -- that guess is free. "
                 "If the letter is in the phrase, you can "
                 "take $1,000 for each time it appears, or "
@@ -5170,37 +5389,23 @@ class WheelFrame(wx.Frame):
             self.buy_c_button.SetFocus()
             return
         if kind == "dollars":
+            # Real show: the spin pays nothing yet. The
+            # consonant call that follows pays the amount
+            # once for each time the letter appears.
             self.sound.play("cash")
             self.append_feedback(
-                f"Spin: ${value}! {player['name']} now has "
-                f"${player['bank']}."
+                f"Spin: ${value}! {player['name']}, call a "
+                f"consonant. It is free, and each time it "
+                f"appears is worth ${value}."
             )
-            c, v = self.game.hidden_counts()
-            if c == 0 and v == 0:
-                self.append_feedback(
-                    "Every letter is now revealed. "
-                    "You can Solve the Phrase or Give Up."
-                )
-                self.solve_button.SetFocus()
-            else:
-                if player["bank"] < 250 and player["bank"] < 100:
-                    self.append_feedback(
-                        "You can: Spin again, Solve the Phrase, or "
-                        "Give Up."
-                    )
-                else:
-                    self.append_feedback(
-                        "You can: Spin again, Buy a Consonant, Buy a "
-                        "Vowel, Solve the Phrase, or Give Up."
-                    )
-                self.spin_button.SetFocus()
+            self.buy_c_button.SetFocus()
         else:
             if not self._play_file_sound(BANKRUPT_FILE):
                 self.sound.play("bankrupt")
             self.append_feedback(
                 f"{value}! {player['name']}'s bank is now $0. "
                 "The turn must pass.\n"
-                "Press Give Up to pass to the next player."
+                "The turn passes to the next player."
             )
             self.pass_button.SetFocus()
         self.update_all()
@@ -5211,9 +5416,8 @@ class WheelFrame(wx.Frame):
         # says the same two lines, in the same order
         # (see _speak_sequence).
         if kind == "dollars":
-            spin_line = (f"You got {value} dollars. "
-                         f"{player['name']} now has "
-                         f"{player['bank']} dollars.")
+            spin_line = (f"{value} dollars. {player['name']}, "
+                         "call a consonant.")
         else:
             spin_line = (f"{value}! {player['name']}'s bank is now "
                          "zero dollars. The turn must pass.")
@@ -5228,9 +5432,28 @@ class WheelFrame(wx.Frame):
 
     def _on_buy_letter(self, kind):
         g = self.game
-        if g.state() != "spun":
+        st = g.state()
+        # Real show: a consonant is called only to answer a
+        # money spin (state "spun"). A vowel is bought with no
+        # spin (state "not_spun"), or as a free guess on a
+        # Mystery / Express wedge or the Round 4 speed-up.
+        if kind == "consonant" and st != "spun":
+            if st == "not_spun":
+                self.append_feedback(
+                    "Spin the wheel first, then call a consonant.")
+                self.spin_button.SetFocus()
+            return
+        if kind == "vowel" and st not in ("spun", "not_spun"):
             return
         player = g.players[g.current]
+        # A letter already called loses the turn in normal play
+        # (real show). On a Mystery / Express wedge or in the
+        # speed-up it is refused instead, as before.
+        special = (g.mystery_pending is not None or g.express_pending
+                   or g.express_active
+                   or (g.round_number == 4 and g.speedup_active
+                       and g.speedup_value > 0))
+        spin_value = g.spin_value
         letter = self._ask_letter(kind)
         if letter is None:
             return  # cancelled
@@ -5240,7 +5463,7 @@ class WheelFrame(wx.Frame):
                     f"{letter} is a vowel. Use Buy a Vowel instead.")
                 self.buy_c_button.SetFocus()
                 return
-            if letter in g.letters_on_board:
+            if letter in g.letters_on_board and special:
                 self.append_feedback(
                     f"The letter {letter} is already on the board. "
                     "Choose another consonant.")
@@ -5269,10 +5492,10 @@ class WheelFrame(wx.Frame):
             if letter not in VOWELS:
                 self.append_feedback(
                     f"{letter} is not a vowel (A, E, I, O, U). "
-                    "Use Buy a Consonant instead.")
+                    "Use Call a Consonant instead.")
                 self.buy_v_button.SetFocus()
                 return
-            if letter in g.letters_on_board:
+            if letter in g.letters_on_board and special:
                 self.append_feedback(
                     f"The letter {letter} is already on the board. "
                     "Choose another vowel.")
@@ -5289,17 +5512,25 @@ class WheelFrame(wx.Frame):
                 # Vanna shows the letter on the board.
                 self._speak_vanna(
                     g.vanna_reveal_text(letter, count))
-            cost = 100
-            # Buy a vowel ($100, unchanged): soft bell, then the
+            cost = VOWEL_COST
+            # Buy a vowel: soft bell, then the
             # cash-register cha-ching 1.6 seconds later.
             self._play_buy_vowel_sounds()
             focus_button = self.buy_v_button
 
         if count is None:
-            # Round 1 is over, or not enough money: the buy
-            # was refused in the game logic, bank unchanged.
+            # Refused in the game logic, bank unchanged: the
+            # round is over, a consonant was called with no
+            # spin waiting, or a vowel was bought without
+            # $250 or while a spin waits for its consonant.
+            if kind == "consonant":
+                why = "Spin the wheel first, then call a consonant."
+            elif g.spin_value > 0:
+                why = "Call a consonant for your spin first."
+            else:
+                why = f"A vowel costs ${VOWEL_COST}."
             self.append_feedback(
-                f"Sorry, you cannot buy {letter} right now. "
+                f"Sorry, you cannot take {letter} right now. {why} "
                 f"{player['name']} has ${player['bank']}."
             )
             self.update_all()
@@ -5368,7 +5599,7 @@ class WheelFrame(wx.Frame):
                     "Mystery wedge: Bankrupt underneath! "
                     f"{player['name']}'s bank is now $0. "
                     "The turn must pass.\n"
-                    "Press Give Up to pass to the next player."
+                    "The turn passes to the next player."
                 )
                 self.pass_button.SetFocus()
                 self.update_all()
@@ -5452,7 +5683,7 @@ class WheelFrame(wx.Frame):
                     "the phrase. No money was spent. "
                     f"{player['name']} has ${player['bank']}. "
                     "The turn must pass.\n"
-                    "Press Give Up to pass to the next player."
+                    "The turn passes to the next player."
                 )
                 self.pass_button.SetFocus()
                 self.update_all()
@@ -5483,7 +5714,7 @@ class WheelFrame(wx.Frame):
                     "the phrase. Express mode: that is Bankrupt! "
                     f"{player['name']}'s bank is now $0. "
                     "The turn must pass.\n"
-                    "Press Give Up to pass to the next player."
+                    "The turn passes to the next player."
                 )
                 self.pass_button.SetFocus()
                 self.update_all()
@@ -5505,18 +5736,37 @@ class WheelFrame(wx.Frame):
             if not self._play_file_sound(BELL_FILE):
                 self.sound.play("ding")
             plural = "s" if count > 1 else ""
-            self.append_feedback(
-                f"{letter}: {count} {letter}{plural} revealed. "
-                f"{player['name']} now has ${player['bank']}."
-            )
+            if kind == "consonant":
+                won = spin_value * count
+                self.append_feedback(
+                    f"{letter}: {count} {letter}{plural}! "
+                    f"${spin_value} each, so {player['name']} wins "
+                    f"${won} and now has ${player['bank']}. "
+                    "You can: Spin the Wheel, Buy a Vowel, or "
+                    "Solve the Phrase."
+                )
+            else:
+                self.append_feedback(
+                    f"{letter}: {count} {letter}{plural} revealed. "
+                    f"You spent ${cost}. {player['name']} now has "
+                    f"${player['bank']}. You can: Spin the Wheel, "
+                    "Buy a Vowel, or Solve the Phrase."
+                )
+            focus_button = self.spin_button
         else:
             if not self._play_file_sound(WRONG_FILE):
                 self.sound.play("boop")
+            if g.last_call_repeated:
+                why = f"{letter} has already been called"
+            else:
+                why = f"there is no {letter} in the phrase"
+            spent = f" You spent ${cost}." if kind == "vowel" else ""
             self.append_feedback(
-                f"{letter}: sorry, there is no {letter} in the phrase. "
-                f"You spent ${cost}. {player['name']} now has "
-                f"${player['bank']}."
+                f"{letter}: sorry, {why}.{spent} {player['name']} "
+                f"has ${player['bank']} and loses the turn. "
+                "The turn passes to the next player."
             )
+            focus_button = self.pass_button
         self.update_all()
         self._auto_read_board()
         focus_button.SetFocus()
@@ -5589,7 +5839,7 @@ class WheelFrame(wx.Frame):
             self.append_feedback(
                 "Sorry, that is not the phrase. The turn passes. "
                 f"{player['name']} keeps ${player['bank']}.\n"
-                "Press Give Up to pass to the next player."
+                "The turn passes to the next player."
             )
             self.update_all()
             self.pass_button.SetFocus()
@@ -5611,8 +5861,8 @@ class WheelFrame(wx.Frame):
                 options = ("The host spins, then you can guess a "
                            "letter, Solve the Phrase, or Give Up.")
             else:
-                options = ("You can: Spin the Wheel, Solve the Phrase, or "
-                           "Give Up.")
+                options = ("You can: Spin the Wheel, Buy a Vowel "
+                           f"(${VOWEL_COST}), or Solve the Phrase.")
             focus_button = self.spin_button
         self.append_feedback(
             f"Now it is {player['name']}'s turn. {player['name']} has "
