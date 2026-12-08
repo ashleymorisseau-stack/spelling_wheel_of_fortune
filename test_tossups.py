@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Headless logic tests for the toss-ups in wheel_of_fortune.py:
+"""Headless logic tests for the toss-ups in spelling_wheel_of_fortune.py:
 Toss-Up 2 and the Triple Toss-Up, plus a category check for
 every puzzle and a competitor check for every part.
 
@@ -59,7 +59,7 @@ sys.modules["pygame"] = types.ModuleType("pygame")
 import os
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-import wheel_of_fortune as wof  # noqa: E402
+import spelling_wheel_of_fortune as wof  # noqa: E402
 
 passed = 0
 

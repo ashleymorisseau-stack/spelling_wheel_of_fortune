@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Headless tests for the Add a Puzzle feature in wheel_of_fortune.py.
+"""Headless tests for the Add a Puzzle feature in spelling_wheel_of_fortune.py.
 
 No window, no audio, no network. wx and pygame are stubbed out the
 same way as test_round1.py. The custom puzzles file is redirected to
@@ -60,7 +60,7 @@ def _make_wx_stub():
 sys.modules["wx"] = _make_wx_stub()
 sys.modules["pygame"] = types.ModuleType("pygame")
 
-import wheel_of_fortune as wof  # noqa: E402
+import spelling_wheel_of_fortune as wof  # noqa: E402
 
 passed = 0
 

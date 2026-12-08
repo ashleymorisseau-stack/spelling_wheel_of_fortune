@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """
-NVDA-Friendly Audio Wheel of Fortune -- wxPython GUI version.
+NVDA-Friendly Spelling Wheel of Fortune -- wxPython GUI version.
 
 Run it with:
-    python3 wheel_of_fortune.py
+    python3 spelling_wheel_of_fortune.py
 or, on Windows, double-click run_wheel.bat.
 
 This is a full Wheel of Fortune game designed for audio and screen-reader
@@ -1549,12 +1549,51 @@ TRIPLE_TOSSUP_PRIZE = 2000
 #   EASY_WORDS_MODE = False.
 EASY_WORDS_MODE = True
 EASY_WORDS_CATEGORY = "Little Words"
-EASY_TWO_LETTER_WORDS = [
-    "AT", "BE", "BY", "WE", "OR", "GO", "UP", "ME", "MY", "NO",
-    "SO", "DO", "HE", "IN", "IS", "IT", "ON", "US",
+# Grade levels, 2026-12-08 (Ashley's request): the words get
+# harder as the show goes on, Kindergarten up to Grade 6, all
+# easy words. Each new scene moves up one level:
+# spelling words = Kindergarten, Round 1 = Grade 1, Round 2 =
+# Grade 2, Round 3 = Grade 3, Triple Toss-Up = Grade 4,
+# Round 4 = Grade 5, Bonus Round = Grade 6.
+LEVELS = [
+    ("Kindergarten", [
+        "AT", "BE", "BY", "WE", "OR", "GO", "UP", "ME", "MY", "NO",
+        "SO", "DO", "HE", "IN", "IS", "IT", "ON", "US"]),
+    ("Grade 1", [
+        "CAT", "DOG", "SUN", "RED", "BIG", "HOT", "BED", "RUN",
+        "SIT", "HAT", "CUP", "PEN", "BUS", "BOX", "FOX"]),
+    ("Grade 2", [
+        "PLAY", "BOOK", "TREE", "FISH", "CAKE", "JUMP", "HOME",
+        "MOON", "FROG", "BIRD", "SNOW", "RAIN"]),
+    ("Grade 3", [
+        "APPLE", "CHAIR", "HOUSE", "WATER", "GREEN", "HAPPY",
+        "TABLE", "MOUSE", "PLANT", "SMILE"]),
+    ("Grade 4", [
+        "FRIEND", "SCHOOL", "WINDOW", "ORANGE", "ANIMAL", "FAMILY",
+        "SUMMER", "FLOWER"]),
+    ("Grade 5", [
+        "BECAUSE", "MORNING", "KITCHEN", "TEACHER", "PICTURE",
+        "BROTHER", "HOLIDAY"]),
+    ("Grade 6", [
+        "DIFFERENT", "FAVORITE", "LIBRARY", "BETWEEN", "THOUGHT",
+        "SANDWICH", "BIRTHDAY", "WEATHER"]),
 ]
+EASY_TWO_LETTER_WORDS = LEVELS[0][1]
 SPELLING_PRIZE = 1000
 SPELLING_WORDS = 2
+# A short sentence for each spelling word, so a 2-letter word is
+# easy to hear clearly: "my, as in: This is my dog."
+SPELLING_EXAMPLES = {
+    "AT": "Look at the cat.", "BE": "Be kind.",
+    "BY": "Sit by me.", "WE": "We can play.",
+    "OR": "Tea or milk.", "GO": "Let us go.",
+    "UP": "Look up.", "ME": "Give it to me.",
+    "MY": "This is my dog.", "NO": "No, thank you.",
+    "SO": "I am so happy.", "DO": "I can do it.",
+    "HE": "He is my dad.", "IN": "The cat is in the box.",
+    "IS": "The sun is hot.", "IT": "I like it.",
+    "ON": "The cup is on the table.", "US": "Come with us.",
+}
 
 
 class WheelGame:
@@ -1785,27 +1824,30 @@ class WheelGame:
             return player["voice_id"]
         return NPC_VOICES.get(player.get("name", ""))
 
-    def _pick_easy_word(self):
-        """A 2-letter word not used yet this game (repeats only
-        once every word has been used)."""
-        choices = [w for w in EASY_TWO_LETTER_WORDS
-                   if w not in self.used_easy_words]
+    def _pick_easy_word(self, level=0):
+        """A word of this grade level not used yet this game
+        (repeats only once the level's words are all used)."""
+        level = max(0, min(level, len(LEVELS) - 1))
+        words = LEVELS[level][1]
+        choices = [w for w in words if w not in self.used_easy_words]
         if not choices:
-            self.used_easy_words = set()
-            choices = list(EASY_TWO_LETTER_WORDS)
+            self.used_easy_words -= set(words)
+            choices = list(words)
         word = random.choice(choices)
         self.used_easy_words.add(word)
         return word
 
-    def _pick_puzzle(self):
+    def _pick_puzzle(self, level=0):
         """(category, phrase) for a new puzzle.
 
-        With easy_words on: one 2-letter word, category
-        "Little Words". Otherwise a random category and phrase
-        from CATEGORY_PHRASES, as before.
+        With easy_words on: one word of the given grade level,
+        category "Grade 2 Words" and so on. Otherwise a random
+        category and phrase from CATEGORY_PHRASES, as before.
         """
         if self.easy_words:
-            return EASY_WORDS_CATEGORY, self._pick_easy_word()
+            level = max(0, min(level, len(LEVELS) - 1))
+            return (LEVELS[level][0] + " Words",
+                    self._pick_easy_word(level))
         category = random.choice(list(CATEGORY_PHRASES))
         return category, random.choice(CATEGORY_PHRASES[category])
 
@@ -2194,7 +2236,7 @@ class WheelGame:
         and for NVDA to show. Called with no arguments
         it starts Toss-Up 1, as before.
         """
-        category, phrase = self._pick_puzzle()
+        category, phrase = self._pick_puzzle(4 if kind == "triple" else 0)
         self.tossup_category = category
         self.tossup_phrase = phrase
         self.tossup_revealed = [ch == " " for ch in phrase]
@@ -2334,7 +2376,7 @@ class WheelGame:
         either toss-up. Picks a fresh category and phrase
         for Round 1 only.
         """
-        category, phrase = self._pick_puzzle()
+        category, phrase = self._pick_puzzle(1)
         if self.tossup2_winner is not None:
             starter = self.tossup2_winner
         elif self.tossup1_winner is not None:
@@ -2384,7 +2426,7 @@ class WheelGame:
         wedge left over from Round 1 (there cannot be one,
         but it is cleared so Round 2 starts clean).
         """
-        category, phrase = self._pick_puzzle()
+        category, phrase = self._pick_puzzle(2)
         self.current = (self.round_winner
                         if self.round_winner is not None else 0)
         self.spun = False
@@ -2421,7 +2463,7 @@ class WheelGame:
         stand, and clears any Mystery / Express wedge left
         over from Round 2.
         """
-        category, phrase = self._pick_puzzle()
+        category, phrase = self._pick_puzzle(3)
         self.current = (self.round_winner
                         if self.round_winner is not None else 0)
         self.spun = False
@@ -2468,7 +2510,7 @@ class WheelGame:
         category and phrase for Round 4 only, keeps the
         banks as they stand.
         """
-        category, phrase = self._pick_puzzle()
+        category, phrase = self._pick_puzzle(5)
         if self.triple_done and self.triple_winners:
             starter = self.triple_winners[-1]
         elif self.round_winner is not None:
@@ -2524,7 +2566,7 @@ class WheelGame:
         bonus_player = max(
             range(len(self.players)),
             key=lambda i: self.players[i]["bank"])
-        category, phrase = self._pick_puzzle()
+        category, phrase = self._pick_puzzle(6)
         self.current = bonus_player
         self.spun = False
         self.must_pass = False
@@ -3502,10 +3544,10 @@ class WheelFrame(wx.Frame):
     def __init__(self):
         super().__init__(
             parent=None,
-            title="Audio Wheel of Fortune - NVDA Friendly",
+            title="Spelling Wheel of Fortune - NVDA Friendly",
             size=(720, 820),
         )
-        self.SetName("Audio Wheel of Fortune window")
+        self.SetName("Spelling Wheel of Fortune window")
 
         self.game = WheelGame()
         self.game.easy_words = EASY_WORDS_MODE
@@ -3554,7 +3596,7 @@ class WheelFrame(wx.Frame):
         # --- Welcome (plain text, read by NVDA) ---
         intro = wx.StaticText(
             panel,
-            label="Welcome to Audio Wheel of Fortune. Choose the number "
+            label="Welcome to Spelling Wheel of Fortune. Choose the number "
                   "of players and press Start Game. First come two "
                   "toss-ups for $1,000 each: letters appear one at a "
                   "time, buzz in when you know it. The winner of "
@@ -3608,8 +3650,8 @@ class WheelFrame(wx.Frame):
         # puzzle is one 2-letter word. Unticked: the toss-ups and
         # the long puzzles, as before.
         self.easy_box = wx.CheckBox(
-            panel, label="&Easy spelling words (2-letter words)")
-        self.easy_box.SetName("Easy spelling words, 2-letter words")
+            panel, label="&Easy spelling words (grade levels)")
+        self.easy_box.SetName("Easy spelling words, grade levels")
         self.easy_box.SetToolTip(
             "Ticked: the game starts with two spelling words for "
             "$1,000 each, and every puzzle is one 2-letter word. "
@@ -4003,7 +4045,7 @@ class WheelFrame(wx.Frame):
         self.Centre()
 
         self.set_feedback(
-            "Welcome to Audio Wheel of Fortune.\n"
+            "Welcome to Spelling Wheel of Fortune.\n"
             "Choose the number of players and press Start Game."
         )
         self.update_all()
@@ -4950,7 +4992,8 @@ class WheelFrame(wx.Frame):
     def _start_spelling_word(self, number, first=False):
         """Start a spelling word, in place of a toss-up.
 
-        Vanna says the word, Pat says "Spell this word.", Vanna
+        Vanna says the word clearly, with a short sentence. Pat
+        says the player's name, then "spell the word." Vanna
         says the word again, Pat spells it slowly, then Vanna
         says the first letter to type.
         """
@@ -4958,11 +5001,13 @@ class WheelFrame(wx.Frame):
         word = g.start_spelling_word(number)
         name = g.players[g.spelling_player]["name"]
         spoken = word.lower()
+        example = SPELLING_EXAMPLES.get(word, "")
         self.spell_ctrl.ChangeValue("")
         self.set_feedback(
             f"Spelling Word {number} of {SPELLING_WORDS}, for "
             f"${SPELLING_PRIZE:,}!\n"
-            f"The word is: {spoken}.\n"
+            f"The word is: {spoken}."
+            + (f" As in: {example}" if example else "") + "\n"
             f"{name}, listen to Vanna and Pat, then type each "
             "letter Vanna says in the box, one at a time. Spell "
             "the word right to win $1,000.")
@@ -4972,9 +5017,11 @@ class WheelFrame(wx.Frame):
             lines.append(("announcer",
                           "Let's start with a spelling word, for one "
                           "thousand dollars!"))
-        lines += [("vanna", f"{spoken.capitalize()}."),
-                  ("pat", "Spell this word."),
-                  ("vanna", f"The word is {spoken}.")]
+        lines.append(("vanna", f"Your word is: {spoken}."
+                      + (f" {spoken.capitalize()}, as in: {example}"
+                         if example else "")))
+        lines += [("pat", f"{name}, spell the word."),
+                  ("vanna", f"The word is: {spoken}.")]
         lines += [("pat", f"{letter}.") for letter in word]
         lines.append(("vanna", f"Type {word[0]}."))
         self._say_lines(lines)
@@ -4996,10 +5043,13 @@ class WheelFrame(wx.Frame):
         for ch in letters[len(typed):]:
             result, letter = g.spell_letter(ch)
             if result == "correct":
-                self.append_feedback(f"Right! Now type {letter}.")
-                self._say_lines([("vanna", f"Type {letter}.")])
+                # Pat says each letter as it is typed, then Vanna
+                # says the next one to type.
+                self.append_feedback(f"{ch}. Right! Now type {letter}.")
+                self._say_lines([("pat", f"{ch}."),
+                                 ("vanna", f"Type {letter}.")])
             elif result == "done":
-                self._finish_spelling_word(True)
+                self._finish_spelling_word(True, ch)
                 return
             elif result == "wrong":
                 self._finish_spelling_word(False, ch, letter)
@@ -5021,8 +5071,12 @@ class WheelFrame(wx.Frame):
                 f"That's right! {word.lower()} is spelled {spelled}. "
                 f"{player['name']} wins $1,000 and now has "
                 f"${player['bank']:,}.")
-            self._say_lines([("pat", "That's right! You win one "
-                                     "thousand dollars!")])
+            # Pat says the last letter typed, then spells the
+            # whole word back before the win line.
+            self._say_lines([
+                ("pat", f"{typed}."),
+                ("pat", f"That's right! {spelled}. {word.lower()}. "
+                        "You win one thousand dollars!")])
         else:
             if not self._play_file_sound(WRONG_FILE):
                 self.sound.play("boop")
@@ -5030,7 +5084,10 @@ class WheelFrame(wx.Frame):
                 f"Sorry, {typed} is not right. The right letter is "
                 f"{right}. {word.lower()} is spelled {spelled}. No "
                 "money this time.")
-            self._say_lines([("vanna", f"The right letter is {right}.")])
+            # Pat says the letter that was typed, then Vanna says
+            # the right one.
+            self._say_lines([("pat", f"{typed}."),
+                             ("vanna", f"The right letter is {right}.")])
         self.spell_ctrl.ChangeValue("")
         self.update_all()
         # Wait for the bell or the wrong-answer sound (2.4 s).
@@ -6714,7 +6771,7 @@ class WheelFrame(wx.Frame):
             if filepath:
                 wx.MessageBox(
                     f"Game summary saved to:\n{os.path.basename(filepath)}\n\n"
-                    "Thank you for playing Audio Wheel of Fortune!",
+                    "Thank you for playing Spelling Wheel of Fortune!",
                     "Game summary saved",
                     wx.OK | wx.ICON_INFORMATION,
                 )
@@ -6722,7 +6779,7 @@ class WheelFrame(wx.Frame):
                 wx.MessageBox(
                     "The game summary could not be saved. Check that you "
                     "can write to the program folder.\n\n"
-                    "Thank you for playing Audio Wheel of Fortune!",
+                    "Thank you for playing Spelling Wheel of Fortune!",
                     "Summary not saved",
                     wx.OK | wx.ICON_INFORMATION,
                 )

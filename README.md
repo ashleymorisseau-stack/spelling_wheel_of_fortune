@@ -62,14 +62,14 @@ An accessible spelling test program designed specifically for screen reader user
 
 ### Install first (wxPython is required for the window)
 ```bash
-cd spelling_test_program
+cd spelling_wheel_of_fortune
 pip install -r requirements.txt
 ```
 Or run `./install_deps.sh` on Mac/Linux, which installs wxPython and then pygame if it can.
 
 On Windows, install Python first, then in a command prompt:
 ```cmd
-cd spelling_test_program
+cd spelling_wheel_of_fortune
 pip install -r requirements.txt
 ```
 
@@ -81,7 +81,7 @@ python3 spelling_test.py
 ### Windows Users
 Double-click `run_spelling_test.bat` or run:
 ```cmd
-cd spelling_test_program
+cd spelling_wheel_of_fortune
 python spelling_test.py
 ```
 

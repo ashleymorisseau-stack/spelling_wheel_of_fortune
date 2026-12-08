@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Headless logic tests for Vanna in wheel_of_fortune.py.
+"""Headless logic tests for Vanna in spelling_wheel_of_fortune.py.
 
 Vanna is Miranda Cosgrove (2003-2004) in this Wheel of
 Fortune game -- Ashley chose her on 2026-12-01 evening.
@@ -75,7 +75,7 @@ sys.modules["pygame"] = types.ModuleType("pygame")
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-import wheel_of_fortune as wof  # noqa: E402
+import spelling_wheel_of_fortune as wof  # noqa: E402
 
 passed = 0
 

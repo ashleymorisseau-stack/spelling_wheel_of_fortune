@@ -9,7 +9,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-import wheel_of_fortune as wof  # noqa: E402
+import spelling_wheel_of_fortune as wof  # noqa: E402
 
 passed = 0
 

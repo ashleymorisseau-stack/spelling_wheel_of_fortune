@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Headless logic tests for the NPC competitors in
-wheel_of_fortune.py: Christina, Clyde McBride and Arnold.
+spelling_wheel_of_fortune.py: Christina, Clyde McBride and Arnold.
 
 No audio playback, no window, no network. wx and pygame are
 stubbed out before import, so only the pure game logic
@@ -64,7 +64,7 @@ sys.modules["pygame"] = types.ModuleType("pygame")
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-import wheel_of_fortune as wof  # noqa: E402
+import spelling_wheel_of_fortune as wof  # noqa: E402
 
 random.seed(0)
 passed = 0

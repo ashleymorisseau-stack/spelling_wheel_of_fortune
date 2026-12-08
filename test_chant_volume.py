@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Headless logic tests for the chant volume in wheel_of_fortune.py.
+"""Headless logic tests for the chant volume in spelling_wheel_of_fortune.py.
 
 Ashley asked 2026-12-01 evening for the chant turned up
 so she can hear it before she plays. The chant plays
@@ -65,7 +65,7 @@ sys.modules["pygame"] = types.ModuleType("pygame")
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-import wheel_of_fortune as wof  # noqa: E402
+import spelling_wheel_of_fortune as wof  # noqa: E402
 
 passed = 0
 

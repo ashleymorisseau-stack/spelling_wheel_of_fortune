@@ -1,8 +1,8 @@
 """
-Spelling Fortune - Sync Tool (wxPython).
+Spelling Wheel of Fortune - Sync Tool (wxPython).
 
 An accessible push / pull program for Ashley, so she never has to
-use the Command Prompt to update Spelling Fortune.
+use the Command Prompt to update Spelling Wheel of Fortune.
 
 What it does:
   - Pull Latest Update: fetch first, then pull with rebase and
@@ -16,9 +16,9 @@ What it does:
     If the first push is rejected, it pulls again and tries
     the push once more by itself.
 
-This tool is for the spelling_test_program repo on GitHub
-(ashleymorisseau-stack/spelling_test_program), the repo that
-holds the Spelling Fortune game, wheel_of_fortune.py.
+This tool is for the spelling_wheel_of_fortune repo on GitHub
+(ashleymorisseau-stack/spelling_wheel_of_fortune), the repo that
+holds the Spelling Wheel of Fortune game, spelling_wheel_of_fortune.py.
 
 Progress beeps and spoken messages, for both Pull and Push:
   - Starting: one beep (880 Hz, 150 ms), spoken
@@ -156,7 +156,7 @@ def beep_nothing_new():
 # tested on their own. Every message they write is plain spoken English.
 # ---------------------------------------------------------------------------
 
-REPO_URL = "https://github.com/ashleymorisseau-stack/spelling_test_program.git"
+REPO_URL = "https://github.com/ashleymorisseau-stack/spelling_wheel_of_fortune.git"
 
 
 def find_git():
@@ -268,7 +268,7 @@ def write_pull_note(folder, ok, detail):
 def _commit_message():
     """Date and time in the commit message."""
     now = datetime.datetime.now()
-    return "Update from PC on %s - Spelling Fortune" % (
+    return "Update from PC on %s - Spelling Wheel of Fortune" % (
         now.strftime("%a %m/%d/%Y %H:%M:%S"),
     )
 
@@ -284,7 +284,7 @@ def _pull_first(folder, log):
 
 
 def do_pull(folder, log):
-    """Pull the latest Spelling Fortune changes from GitHub.
+    """Pull the latest Spelling Wheel of Fortune changes from GitHub.
 
     Returns True if the pull finished, False if it did not.
     """
@@ -353,7 +353,7 @@ def do_pull(folder, log):
 
 
 def do_push(folder, log):
-    """Push local Spelling Fortune changes to GitHub.
+    """Push local Spelling Wheel of Fortune changes to GitHub.
 
     Pulls first, adds every new and changed file, commits only
     if there is something new, then pushes. If the first push
@@ -364,7 +364,7 @@ def do_push(folder, log):
     """
     beep_start()
     speak("Starting the push, Ashley.")
-    log("Sending Spelling Fortune changes to GitHub, Ashley...")
+    log("Sending Spelling Wheel of Fortune changes to GitHub, Ashley...")
     if find_git() is None:
         beep_failed()
         msg = ("Git is not installed on this computer, so I cannot "
@@ -468,7 +468,7 @@ class SyncFrame(wx.Frame):
     def __init__(self, folder):
         super().__init__(
             None,
-            title="Spelling Fortune - Sync Tool",
+            title="Spelling Wheel of Fortune - Sync Tool",
             size=(700, 500),
         )
         self.folder = folder
@@ -479,7 +479,7 @@ class SyncFrame(wx.Frame):
 
         title = wx.StaticText(
             panel,
-            label="Spelling Fortune - Sync Tool",
+            label="Spelling Wheel of Fortune - Sync Tool",
         )
         title.SetFont(wx.Font(16, wx.FONTFAMILY_DEFAULT,
                               wx.FONTSTYLE_NORMAL, wx.FONTWEIGHT_BOLD))
@@ -527,7 +527,7 @@ class SyncFrame(wx.Frame):
         self.SetSize((700, 500))
         self.Centre()
 
-        self.log_line("Spelling Fortune - Sync Tool is ready, Ashley.")
+        self.log_line("Spelling Wheel of Fortune - Sync Tool is ready, Ashley.")
         if find_git() is None:
             self.log_line("Git is not installed on this computer. "
                           "The Pull and Push buttons will not work "
