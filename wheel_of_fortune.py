@@ -427,6 +427,38 @@ def normalize_phrase(text):
     return re.sub(r"\s+", " ", text.strip()).upper()
 
 
+def spell_out(text):
+    """Spell text for speech: "HOT DOG" -> "H, O, T, space, D, O, G".
+
+    Letters are spoken one by one with commas between them, so
+    NVDA and the voices pause on each letter; spaces between
+    words are said as "space". Anything else is skipped.
+    """
+    parts = []
+    for ch in (text or "").strip().upper():
+        if ch.isalpha():
+            parts.append(ch)
+        elif ch == " " and parts and parts[-1] != "space":
+            parts.append("space")
+    return ", ".join(parts)
+
+
+def answer_matches(text, phrase):
+    """True when the typed text is the answer, or a full sentence
+    that has the answer in it as whole words.
+
+    "hot dog", "I'd like to solve: hot dog!" and "Is it HOT DOG"
+    all match HOT DOG; "hot dogs" and "a shot dog" do not.
+    Punctuation and extra spaces are ignored.
+    """
+    def clean(value):
+        return re.sub(r"[^A-Z]+", " ", (value or "").upper()).strip()
+    typed, answer = clean(text), clean(phrase)
+    if not answer:
+        return False
+    return typed == answer or f" {answer} " in f" {typed} "
+
+
 def describe_board(category, phrase, positions_revealed):
     """Speech-friendly text for the board, for the Solve dialog.
 
@@ -542,6 +574,38 @@ def _enqueue_speech(job, key):
         _speech_queue.put((job, key))
         return True
     except Exception:
+        return False
+
+
+_nvda_dll = None
+
+
+def nvda_say(text):
+    """Have NVDA say text right away, through nvdaControllerClient.dll.
+
+    For the facts Ashley must hear at once (which letter was
+    shown, how many), without waiting for a Fish Audio voice
+    to have its turn on the speech line. Returns True if NVDA
+    took it. Does nothing (False) when NVDA is not running or
+    the DLL is not in the game folder. Never raises.
+    """
+    global _nvda_dll
+    if sys.platform != "win32" or not text or _nvda_dll is False:
+        return False
+    try:
+        if _nvda_dll is None:
+            import ctypes
+            path = os.path.join(_game_folder(), "nvdaControllerClient.dll")
+            if not os.path.isfile(path):
+                _nvda_dll = False
+                return False
+            _nvda_dll = ctypes.windll.LoadLibrary(path)
+            _nvda_dll.nvdaController_speakText.argtypes = [ctypes.c_wchar_p]
+        if _nvda_dll.nvdaController_testIfRunning() != 0:
+            return False
+        return _nvda_dll.nvdaController_speakText(text) == 0
+    except Exception:
+        _nvda_dll = False
         return False
 
 
@@ -707,6 +771,10 @@ VOWEL_COST = 250
 # Real show: a lost turn passes by itself. Wait this long (ms)
 # first, so the reason is heard before the next turn starts.
 AUTO_PASS_DELAY_MS = 2500
+
+# When Ashley is out of a toss-up, a new toss-up letter turns over
+# by itself this often (ms), until an NPC solves it.
+TOSSUP_AUTOREVEAL_MS = 2500
 NPC_VOWEL_ORDER = "EAOIU"
 FISH_AUDIO_KEY_FILE = "fish_audio_key.txt"
 FISH_AUDIO_TTS_URL = "https://api.fish.audio/v1/tts"
@@ -1470,6 +1538,24 @@ INTRO_STEPS = [
 TOSSUP_PRIZE = 1000
 TRIPLE_TOSSUP_PRIZE = 2000
 
+# Spelling practice, 2026-12-08 (Ashley's request): the game is
+# for learning to spell easy words.
+# - The two opening toss-ups are replaced by two spelling words,
+#   $1,000 each (see WheelGame.start_spelling_word).
+# - With easy_words on, every Wheel puzzle (Rounds 1-4, the
+#   Triple Toss-Up and the Bonus Round) is one 2-letter word.
+#   The long puzzles in CATEGORY_PHRASES (and Add a Puzzle
+#   puzzles) are kept, so switching back is just
+#   EASY_WORDS_MODE = False.
+EASY_WORDS_MODE = True
+EASY_WORDS_CATEGORY = "Little Words"
+EASY_TWO_LETTER_WORDS = [
+    "AT", "BE", "BY", "WE", "OR", "GO", "UP", "ME", "MY", "NO",
+    "SO", "DO", "HE", "IN", "IS", "IT", "ON", "US",
+]
+SPELLING_PRIZE = 1000
+SPELLING_WORDS = 2
+
 
 class WheelGame:
     def __init__(self):
@@ -1559,6 +1645,21 @@ class WheelGame:
         self.tossup_out = set()
         self.tossup_winner = None
         self.tossup_buzzer = None
+        # Spelling words (in place of the opening toss-ups).
+        # easy_words is off by default so the logic tests keep
+        # their long puzzles; the window turns it on with
+        # EASY_WORDS_MODE. spelling_segment is True from the
+        # first spelling word until Round 1 starts;
+        # spelling_active is True only while a word is being
+        # typed.
+        self.easy_words = False
+        self.used_easy_words = set()
+        self.spelling_segment = False
+        self.spelling_active = False
+        self.spelling_number = 0
+        self.spelling_word = ""
+        self.spelling_typed = ""
+        self.spelling_player = 0
         # Which toss-up is running: number 1 or 2 for the
         # opening toss-ups, 1-3 for the Triple Toss-Up.
         # tossup_kind is "opening" or "triple"; tossup_prize
@@ -1648,6 +1749,9 @@ class WheelGame:
         self.triple_winners = []
         self.triple_started = False
         self.triple_done = False
+        self.used_easy_words = set()
+        self.spelling_segment = False
+        self.spelling_active = False
         self.start_tossup()
 
     # ----- NPC competitors: Christina, Clyde McBride, Arnold -----
@@ -1680,6 +1784,82 @@ class WheelGame:
         if player.get("voice_id"):
             return player["voice_id"]
         return NPC_VOICES.get(player.get("name", ""))
+
+    def _pick_easy_word(self):
+        """A 2-letter word not used yet this game (repeats only
+        once every word has been used)."""
+        choices = [w for w in EASY_TWO_LETTER_WORDS
+                   if w not in self.used_easy_words]
+        if not choices:
+            self.used_easy_words = set()
+            choices = list(EASY_TWO_LETTER_WORDS)
+        word = random.choice(choices)
+        self.used_easy_words.add(word)
+        return word
+
+    def _pick_puzzle(self):
+        """(category, phrase) for a new puzzle.
+
+        With easy_words on: one 2-letter word, category
+        "Little Words". Otherwise a random category and phrase
+        from CATEGORY_PHRASES, as before.
+        """
+        if self.easy_words:
+            return EASY_WORDS_CATEGORY, self._pick_easy_word()
+        category = random.choice(list(CATEGORY_PHRASES))
+        return category, random.choice(CATEGORY_PHRASES[category])
+
+    def start_spelling_word(self, number):
+        """Start spelling word number (1 or 2), in place of a
+        toss-up. Returns the word.
+
+        The word goes to a human player: Ashley in an NPC
+        game; in a humans-only game, word 1 to the first
+        player and word 2 to the second (or the first again
+        for one player).
+        """
+        self.tossup_active = False
+        self.spelling_segment = True
+        self.spelling_active = True
+        self.spelling_number = number
+        self.spelling_word = self._pick_easy_word()
+        self.spelling_typed = ""
+        humans = [i for i, p in enumerate(self.players)
+                  if not p.get("is_npc")] or [0]
+        self.spelling_player = humans[(number - 1) % len(humans)]
+        self.current = self.spelling_player
+        return self.spelling_word
+
+    def spell_letter(self, letter):
+        """Check one typed letter of the spelling word.
+
+        Returns (result, letter):
+          ("correct", next_letter) - right, more letters to go
+          ("done", last_letter)    - right, word finished,
+                                     $1,000 added to the bank
+          ("wrong", right_letter)  - wrong, the word ends with
+                                     no money
+          ("none", "")             - no spelling word running
+        """
+        if not self.spelling_active:
+            return ("none", "")
+        letter = (letter or "").strip().upper()[:1]
+        expected = self.spelling_word[len(self.spelling_typed)]
+        if letter != expected:
+            self.spelling_active = False
+            return ("wrong", expected)
+        self.spelling_typed += letter
+        if self.spelling_typed == self.spelling_word:
+            self.spelling_active = False
+            self.players[self.spelling_player]["bank"] += SPELLING_PRIZE
+            # The last word's winner starts Round 1, like the
+            # Toss-Up 2 winner did (see start_round_1).
+            if self.spelling_number >= SPELLING_WORDS:
+                self.tossup2_winner = self.spelling_player
+            else:
+                self.tossup1_winner = self.spelling_player
+            return ("done", expected)
+        return ("correct", self.spelling_word[len(self.spelling_typed)])
 
     def start_game_with_npcs(self, human_name="Ashley"):
         """Start a game: Ashley plus the three NPCs.
@@ -2014,8 +2194,7 @@ class WheelGame:
         and for NVDA to show. Called with no arguments
         it starts Toss-Up 1, as before.
         """
-        category = random.choice(list(CATEGORY_PHRASES))
-        phrase = random.choice(CATEGORY_PHRASES[category])
+        category, phrase = self._pick_puzzle()
         self.tossup_category = category
         self.tossup_phrase = phrase
         self.tossup_revealed = [ch == " " for ch in phrase]
@@ -2128,7 +2307,7 @@ class WheelGame:
         the toss-up ends with no winner.
         """
         self.solves_attempted += 1
-        if normalize_phrase(text) == self.tossup_phrase:
+        if answer_matches(text, self.tossup_phrase):
             self.tossup_winner = player_index
             self.players[player_index]["bank"] += self.tossup_prize
             if self.tossup_kind == "triple":
@@ -2155,8 +2334,7 @@ class WheelGame:
         either toss-up. Picks a fresh category and phrase
         for Round 1 only.
         """
-        category = random.choice(list(CATEGORY_PHRASES))
-        phrase = random.choice(CATEGORY_PHRASES[category])
+        category, phrase = self._pick_puzzle()
         if self.tossup2_winner is not None:
             starter = self.tossup2_winner
         elif self.tossup1_winner is not None:
@@ -2166,6 +2344,8 @@ class WheelGame:
         else:
             starter = 0
         self.current = starter
+        self.spelling_segment = False
+        self.spelling_active = False
         self.spun = False
         self.must_pass = False
         self.game_over = False
@@ -2204,8 +2384,7 @@ class WheelGame:
         wedge left over from Round 1 (there cannot be one,
         but it is cleared so Round 2 starts clean).
         """
-        category = random.choice(list(CATEGORY_PHRASES))
-        phrase = random.choice(CATEGORY_PHRASES[category])
+        category, phrase = self._pick_puzzle()
         self.current = (self.round_winner
                         if self.round_winner is not None else 0)
         self.spun = False
@@ -2242,8 +2421,7 @@ class WheelGame:
         stand, and clears any Mystery / Express wedge left
         over from Round 2.
         """
-        category = random.choice(list(CATEGORY_PHRASES))
-        phrase = random.choice(CATEGORY_PHRASES[category])
+        category, phrase = self._pick_puzzle()
         self.current = (self.round_winner
                         if self.round_winner is not None else 0)
         self.spun = False
@@ -2290,8 +2468,7 @@ class WheelGame:
         category and phrase for Round 4 only, keeps the
         banks as they stand.
         """
-        category = random.choice(list(CATEGORY_PHRASES))
-        phrase = random.choice(CATEGORY_PHRASES[category])
+        category, phrase = self._pick_puzzle()
         if self.triple_done and self.triple_winners:
             starter = self.triple_winners[-1]
         elif self.round_winner is not None:
@@ -2347,8 +2524,7 @@ class WheelGame:
         bonus_player = max(
             range(len(self.players)),
             key=lambda i: self.players[i]["bank"])
-        category = random.choice(list(CATEGORY_PHRASES))
-        phrase = random.choice(CATEGORY_PHRASES[category])
+        category, phrase = self._pick_puzzle()
         self.current = bonus_player
         self.spun = False
         self.must_pass = False
@@ -2850,7 +3026,7 @@ class WheelGame:
             self.game_over = True
             return False
         self.solves_attempted += 1
-        if normalize_phrase(text) == self.phrase:
+        if answer_matches(text, self.phrase):
             self.players[self.bonus_player]["bank"] += BONUS_PRIZE
             self.bonus_won = True
             self.bonus_active = False
@@ -2889,7 +3065,7 @@ class WheelGame:
         self.express_active = False
         self.speedup_value = 0
         self.spin_value = 0
-        if normalize_phrase(text) == self.phrase:
+        if answer_matches(text, self.phrase):
             self.round_over = True
             self.round_winner = self.current
             self.winner = self.current
@@ -3332,6 +3508,7 @@ class WheelFrame(wx.Frame):
         self.SetName("Audio Wheel of Fortune window")
 
         self.game = WheelGame()
+        self.game.easy_words = EASY_WORDS_MODE
         self._npc_scheduled = False  # an NPC step is already queued
         self.sound = SoundBank()
         self.feedback_history = []
@@ -3346,7 +3523,11 @@ class WheelFrame(wx.Frame):
         self.spin_base_interval = 90
         self.spin_accel = 18
         self.spin_timer = wx.Timer(self)
-        self.spin_timer.Bind(wx.EVT_TIMER, self.on_spin_tick)
+        # A wx.Timer owned by the frame sends its ticks to the
+        # frame, so the handler is bound on the frame, for this
+        # timer. Binding it on the timer itself never fires,
+        # which left the wheel "spinning" forever.
+        self.Bind(wx.EVT_TIMER, self.on_spin_tick, self.spin_timer)
 
         # Intro sequencer (chant + theme + clapping + announcer + host).
         # File sounds are kept in _file_sounds so pygame does not
@@ -3361,7 +3542,8 @@ class WheelFrame(wx.Frame):
         self._sound_errors = []
         self.last_sound_error = ""
         self.intro_timer = wx.Timer(self)
-        self.intro_timer.Bind(wx.EVT_TIMER, self.on_intro_tick)
+        # Bound on the frame, for this timer (see spin_timer).
+        self.Bind(wx.EVT_TIMER, self.on_intro_tick, self.intro_timer)
         self.intro_step = 0
         self.intro_started = False
 
@@ -3421,6 +3603,20 @@ class WheelFrame(wx.Frame):
             self.name_ctrls.append(name_ctrl)
             sizer.Add(row, 0, wx.LEFT | wx.RIGHT | wx.TOP, 8)
 
+        # --- Easy spelling words on/off (Ashley, 2026-12-08) ---
+        # Ticked: two spelling words start the game, and every
+        # puzzle is one 2-letter word. Unticked: the toss-ups and
+        # the long puzzles, as before.
+        self.easy_box = wx.CheckBox(
+            panel, label="&Easy spelling words (2-letter words)")
+        self.easy_box.SetName("Easy spelling words, 2-letter words")
+        self.easy_box.SetToolTip(
+            "Ticked: the game starts with two spelling words for "
+            "$1,000 each, and every puzzle is one 2-letter word. "
+            "Untick it for the toss-ups and the longer puzzles.")
+        self.easy_box.SetValue(EASY_WORDS_MODE)
+        sizer.Add(self.easy_box, 0, wx.LEFT | wx.RIGHT | wx.TOP, 8)
+
         # --- NPC competitors: Ashley plus Christina, Clyde, Arnold ---
         self.npc_box = wx.CheckBox(
             panel,
@@ -3474,6 +3670,20 @@ class WheelFrame(wx.Frame):
         self.banks_label = wx.StaticText(panel, label="Banks: -")
         self.banks_label.SetName("All player banks")
         sizer.Add(self.banks_label, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
+
+        # --- Spelling word text box (in place of the opening
+        # toss-ups). Type one letter at a time, as Vanna says it.
+        self.spell_label = wx.StaticText(
+            panel, label="Type the letters here, one at a time:")
+        sizer.Add(self.spell_label, 0, wx.LEFT | wx.RIGHT | wx.TOP, 8)
+        self.spell_ctrl = wx.TextCtrl(panel)
+        self.spell_ctrl.SetName("Type the letters here, one at a time")
+        self.spell_ctrl.SetToolTip(
+            "Spelling word: type each letter Vanna says. Spell the "
+            "word right to win $1,000.")
+        self.spell_ctrl.Bind(wx.EVT_TEXT, self.on_spell_text)
+        sizer.Add(self.spell_ctrl, 0, wx.ALL | wx.EXPAND, 8)
+        self.spell_ctrl.Disable()
 
         # --- Toss-up buttons (used first, before the main game) ---
         self.tossup_reveal_button = wx.Button(
@@ -3533,6 +3743,58 @@ class WheelFrame(wx.Frame):
         self.spin_button.SetToolTip("Spin the wheel.")
         self.spin_button.Bind(wx.EVT_BUTTON, self.on_spin)
         sizer.Add(self.spin_button, 0, wx.ALL, 8)
+
+        # --- Type a letter, or the whole answer, then Enter ---
+        # One letter calls that consonant (after a spin) or buys
+        # that vowel. More than one letter is a solve: the
+        # toss-up, the round, or the Bonus Round. No dialog has
+        # to open, and NVDA says what happened.
+        answer_label = wx.StaticText(
+            panel, label="T&ype a letter, or the whole answer to "
+                         "solve, then press Enter:")
+        sizer.Add(answer_label, 0, wx.LEFT | wx.RIGHT, 8)
+        self.answer_box = wx.TextCtrl(
+            panel, size=(320, -1), style=wx.TE_PROCESS_ENTER)
+        self.answer_box.SetName(
+            "Type a letter, or the whole answer to solve")
+        self.answer_box.SetToolTip(
+            "Type one letter and press Enter to call it, or type "
+            "the whole answer and press Enter to solve.")
+        self.answer_box.Bind(wx.EVT_TEXT_ENTER, self.on_answer_enter)
+        # Say each letter as it is typed, so Ashley hears what
+        # she is writing ("B", "E", "space", ...).
+        self._answer_last_value = ""
+        self.answer_box.Bind(wx.EVT_TEXT, self.on_answer_text)
+        # The answer Ashley chose to spell, waiting for her to
+        # type it (spelling practice), or None.
+        self._practice_answer = None
+        sizer.Add(self.answer_box, 0, wx.ALL, 8)
+
+        # --- Answer choice buttons (Alt+1 to Alt+4) ---
+        # Four possible answers for the puzzle on the board: the
+        # right one and three from the same category, in a
+        # random order. Live only when Ashley may solve (her
+        # turn, a toss-up, or the Bonus Round solve).
+        self._choices_for = None
+        self._choices = []
+        self.choice_buttons = []
+        for i in range(4):
+            btn = wx.Button(panel, label=f"&{i + 1}. (answer choice)")
+            btn.SetName(f"Answer choice {i + 1}")
+            btn.Bind(wx.EVT_BUTTON,
+                     lambda event, index=i: self.on_answer_choice(index))
+            sizer.Add(btn, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
+            btn.Disable()
+            self.choice_buttons.append(btn)
+
+        # --- Spell it back for me (Alt+K) ---
+        self.spell_button = wx.Button(panel, label="Spell it bac&k for me")
+        self.spell_button.SetName("Spell it back for me")
+        self.spell_button.SetToolTip(
+            "Hear the answer you chose and how to spell it, letter "
+            "by letter, as many times as you like.")
+        self.spell_button.Bind(wx.EVT_BUTTON, self.on_spell_it)
+        sizer.Add(self.spell_button, 0, wx.ALL, 8)
         # F5 spins the wheel from anywhere in the window, but only
         # when the Spin button itself could be pressed. On a
         # Surface Laptop, F5 sends Play/Pause unless Fn is held
@@ -4054,6 +4316,8 @@ class WheelFrame(wx.Frame):
 
     def _set_setup_enabled(self, enabled):
         self.players_box.Enable(enabled)
+        if getattr(self, "easy_box", None) is not None:
+            self.easy_box.Enable(enabled)
         if getattr(self, "npc_box", None) is not None:
             self.npc_box.Enable(enabled)
         self.start_button.Enable(enabled)
@@ -4088,8 +4352,44 @@ class WheelFrame(wx.Frame):
                 b.Disable()
 
     def update_all(self):
+        """Refresh every label and button state, then the answer
+        choice buttons, from the game state."""
+        self._update_all_inner()
+        try:
+            self._refresh_choice_buttons()
+        except Exception:
+            pass
+
+    def _update_all_inner(self):
         """Refresh every label and button state from the game state."""
         g = self.game
+        self.spell_ctrl.Enable(bool(g.in_game() and g.spelling_active))
+        if g.in_game() and g.spelling_segment:
+            # Spelling words: only the text box is live.
+            name = g.players[g.spelling_player]["name"]
+            left = len(g.spelling_word) - len(g.spelling_typed)
+            self.category_label.SetLabel(
+                f"Spelling Word {g.spelling_number} of "
+                f"{SPELLING_WORDS}! ${SPELLING_PRIZE:,}")
+            self.phrase_label.SetLabel(
+                " ".join(list(g.spelling_typed) + ["_"] * left))
+            self.turn_label.SetLabel(
+                f"{name}, type the letters Vanna says, one at a time.")
+            self.letters_label.SetLabel(f"Letters still to type: {left}")
+            self.banks_label.SetLabel(
+                "Banks: " + "   ".join(
+                    f"{p['name']}: ${p['bank']}" for p in g.players))
+            self._set_actions_enabled(False)
+            self._set_tossup_enabled(False)
+            for b in (self.hear_board_button, self.clue_button,
+                      self.wheel_button, self.new_game_button,
+                      self.start_round2_button, self.start_round3_button,
+                      self.start_triple_button, self.start_round4_button,
+                      self.start_bonus_button, self.bonus_picks_button,
+                      self.bonus_solve_button):
+                b.Disable()
+            self.save_button.Enable()
+            return
         if not g.in_game():
             self.category_label.SetLabel("Category: (game not started)")
             self.phrase_label.SetLabel("")
@@ -4272,13 +4572,289 @@ class WheelFrame(wx.Frame):
 
     # ---------- dialogs ----------
 
+    def _ashley_out_of_tossup(self):
+        """True when every real player has tried this toss-up."""
+        g = self.game
+        humans = [i for i in range(len(g.players)) if not g.is_npc(i)]
+        return bool(humans) and all(h in g.tossup_out for h in humans)
+
+    def _schedule_tossup_autoreveal(self):
+        """Once Ashley is out of a toss-up, turn the next letter by
+        itself every few seconds (like the show), so an NPC can
+        buzz in and the game moves on without her pressing Reveal."""
+        if getattr(self, "_autoreveal_scheduled", False):
+            return
+        g = self.game
+        key = (g.tossup_kind, g.tossup_number,
+               getattr(g, "triple_index", 0), g.tossup_phrase)
+        if getattr(self, "_out_announced_for", None) != key:
+            self._out_announced_for = key
+            nvda_say("You're out of this toss-up. The letters will keep "
+                     "turning until someone solves it.")
+        self._autoreveal_scheduled = True
+        try:
+            wx.CallLater(TOSSUP_AUTOREVEAL_MS, self._tossup_autoreveal)
+        except Exception:
+            self._autoreveal_scheduled = False
+
+    def _tossup_autoreveal(self):
+        self._autoreveal_scheduled = False
+        g = self.game
+        if not g.in_game() or not g.tossup_active \
+                or not self._ashley_out_of_tossup():
+            return
+        if g.tossup_hidden_count() > 0:
+            self.on_reveal_tossup(None)  # also re-schedules via update_all
+        else:
+            # Every letter is showing: let an NPC buzz in now.
+            self._schedule_npc_turn()
+
+    # ---------- answer choice buttons ----------
+
+    def _answer_choices(self, answer, category):
+        """Four choices for this answer: it, plus three from the
+        same category (other categories if that one is short),
+        shuffled. The same four stay for the whole puzzle."""
+        if self._choices_for == answer:
+            return self._choices
+        rng = random.Random()
+        same = [p for p in CATEGORY_PHRASES.get(category, []) if p != answer]
+        decoys = rng.sample(same, min(3, len(same)))
+        if len(decoys) < 3:
+            others = [p for c, ps in CATEGORY_PHRASES.items()
+                      if c != category for p in ps
+                      if p != answer and p not in decoys]
+            decoys += rng.sample(others, min(3 - len(decoys), len(others)))
+        choices = decoys + [answer]
+        rng.shuffle(choices)
+        self._choices_for = answer
+        self._choices = choices
+        # A new puzzle: forget the answer being practised.
+        self._practice_answer = None
+        return choices
+
+    def _refresh_choice_buttons(self):
+        """Show this puzzle's four choices, live only when Ashley
+        may solve now."""
+        g = self.game
+        answer = category = None
+        if g.in_game() and not g.game_over:
+            if g.tossup_active:
+                answer, category = g.tossup_phrase, g.tossup_category
+            else:
+                answer, category = g.phrase, g.category
+        allowed = bool(answer) and not self.spinning and (
+            self.solve_button.IsEnabled()
+            or self.tossup_buzz_button.IsEnabled()
+            or self.bonus_solve_button.IsEnabled())
+        if allowed and not g.tossup_active and g.is_npc(g.current):
+            allowed = False
+        if g.in_game() and g.tossup_active and self._ashley_out_of_tossup():
+            # Ashley already tried this toss-up: she is out, so
+            # her choices are off, and the letters keep turning
+            # by themselves until an NPC solves it.
+            allowed = False
+            self._schedule_tossup_autoreveal()
+        choices = self._answer_choices(answer, category) if answer else []
+        for i, btn in enumerate(self.choice_buttons):
+            if allowed and i < len(choices):
+                btn.SetLabel(f"&{i + 1}. {choices[i]}")
+                btn.SetName(f"Answer choice {i + 1}: {choices[i]}")
+                btn.Enable()
+            else:
+                btn.SetLabel(f"&{i + 1}. (not your turn to solve)")
+                btn.SetName(f"Answer choice {i + 1}, not your turn to solve")
+                btn.Disable()
+
+    def on_answer_choice(self, index):
+        """An answer choice button starts spelling practice: Pat's
+        line says the answer and spells it, letter by letter, and
+        Ashley types it into the box. Typing it right solves."""
+        if index >= len(self._choices) \
+                or not self.choice_buttons[index].IsEnabled():
+            return
+        self._practice_answer = self._choices[index]
+        self._say(f"{self._spoken_word(self._practice_answer)}. "
+                  f"{spell_out(self._practice_answer)}. "
+                  "Now type it and press Enter.")
+        self.answer_box.ChangeValue("")
+        self._answer_last_value = ""
+        self.answer_box.SetFocus()
+
+    @staticmethod
+    def _spoken_word(answer):
+        """BEDROOM -> Bedroom, HOT DOG -> Hot dog (reads naturally)."""
+        return answer.capitalize()
+
+    def on_spell_it(self, event):
+        """Alt+K: say the chosen answer and its spelling again."""
+        if self._practice_answer:
+            self._say(f"{self._spoken_word(self._practice_answer)}. "
+                      f"{spell_out(self._practice_answer)}.")
+        else:
+            self._say("Choose an answer first, with Alt plus 1 to Alt "
+                      "plus 4, and I'll spell it for you.")
+        self.answer_box.SetFocus()
+
+    def on_answer_text(self, event):
+        """Say each new letter as it is typed in the answer box."""
+        value = self.answer_box.GetValue()
+        last = self._answer_last_value
+        self._answer_last_value = value
+        if len(value) == len(last) + 1 and value.startswith(last):
+            ch = value[-1]
+            if ch == " ":
+                nvda_say("space")
+            elif ch.isalpha():
+                nvda_say(ch.upper())
+        if event is not None:
+            event.Skip()
+
+    # ---------- the type-a-letter box ----------
+
+    def _say(self, message):
+        """Write a message in the feedback and have NVDA say it."""
+        self.append_feedback(message)
+        nvda_say(message)
+
+    def on_answer_enter(self, event):
+        """Enter in the type-a-letter box: call / buy one letter,
+        or solve with the whole answer. NVDA says the result."""
+        text = self.answer_box.GetValue().strip().upper()
+        self.answer_box.ChangeValue("")
+        self._answer_last_value = ""
+        if not text:
+            self._say("Type a letter, or your answer, then press Enter.")
+            return
+        practice = self._practice_answer
+        if practice and len(text.replace(" ", "")) > 1 \
+                and not any(answer_matches(text, c) for c in self._choices):
+            # Spelling practice: not spelled right yet. No penalty,
+            # just help, and try again.
+            self._say(f"Almost! You typed {spell_out(text)}. "
+                      f"{self._spoken_word(practice)} is spelled "
+                      f"{spell_out(practice)}. Try again.")
+            wx.CallAfter(self.answer_box.SetFocus)
+            return
+        if practice and answer_matches(text, practice):
+            nvda_say(f"Well spelled! {self._spoken_word(practice)}.")
+            self._practice_answer = None
+        else:
+            # Read back what was typed first, so Ashley hears
+            # exactly what the game got before the result.
+            nvda_say(f"You typed {spell_out(text) if len(text) <= 2 else text}.")
+        said = []
+        original = self.append_feedback
+
+        def capture(message):
+            said.append(message)
+            original(message)
+
+        self.append_feedback = capture
+        try:
+            self._handle_typed(text)
+        finally:
+            del self.append_feedback  # back to the normal method
+        # _say already spoke its own message; anything else the
+        # game wrote (a letter result, a solve) is spoken here.
+        if said and not getattr(self, "_typed_said", False):
+            nvda_say(said[-1])
+        self._typed_said = False
+        wx.CallAfter(self.answer_box.SetFocus)
+
+    def _handle_typed(self, text):
+        g = self.game
+        self._typed_said = False
+
+        def say(message):
+            self._typed_said = True
+            self._say(message)
+
+        if not g.in_game():
+            say("Press Start Game first.")
+            return
+        if self.spinning:
+            say("The wheel is still spinning.")
+            return
+        if len(text.replace(" ", "")) > 1:
+            # A whole answer: solve.
+            self._typed_answer = text
+            try:
+                if g.tossup_active:
+                    self.on_buzz_tossup(None)
+                elif g.bonus_active:
+                    self.on_bonus_solve(None)
+                else:
+                    self.on_solve(None)
+            finally:
+                self._typed_answer = None
+            return
+        letter = text
+        if not letter.isalpha():
+            say("Type a letter from A to Z.")
+            return
+        if g.tossup_active:
+            say("This is a toss-up, so you can't call letters. Press "
+                "Alt plus R to show a letter, or type the whole answer "
+                "and press Enter.")
+            return
+        if g.bonus_active:
+            say("In the Bonus Round, press Alt plus P to pick your letters.")
+            return
+        if g.is_npc(g.current):
+            say(f"It is {g.players[g.current]['name']}'s turn. "
+                "Please wait for your turn.")
+            return
+        st = g.state()
+        if st in ("over", "round_over"):
+            say("This round is over. Press the Start button for the "
+                "next round.")
+            return
+        if st == "must_pass":
+            say("You lost your turn. It passes to the next player.")
+            return
+        kind = "vowel" if letter in VOWELS else "consonant"
+        special = (g.mystery_pending is not None or g.express_pending
+                   or g.express_active
+                   or (g.round_number == 4 and g.speedup_active
+                       and g.speedup_value > 0))
+        if kind == "consonant" and st != "spun":
+            say("Spin the wheel first: press Control plus Space. "
+                "Then type your consonant here.")
+            return
+        if kind == "vowel" and not special:
+            if g.spin_value > 0:
+                say("You spun, so type a consonant first.")
+                return
+            if g.round_number == 4 and g.speedup_active:
+                say("In Round 4 the host spins first: press "
+                    "Control plus Space.")
+                return
+            bank = g.players[g.current]["bank"]
+            if bank < VOWEL_COST:
+                say(f"A vowel costs {VOWEL_COST} dollars, and you have "
+                    f"{bank} dollars. Spin instead: press Control "
+                    "plus Space.")
+                return
+        self._typed_letter = letter
+        try:
+            self._on_buy_letter(kind)
+        finally:
+            self._typed_letter = None
+
     def _ask_letter(self, kind):
+        typed = getattr(self, "_typed_letter", None)
+        if typed:
+            return typed
         dlg = LetterDialog(self, kind)
         letter = dlg.open()
         dlg.Destroy()
         return letter
 
     def _ask_phrase(self, tossup=False):
+        typed = getattr(self, "_typed_answer", None)
+        if typed:
+            return typed
         # Pat presents the board in the dialog: category and the
         # board as it stands (revealed letters, underscores for
         # hidden letters). The hidden answer is never passed in.
@@ -4344,6 +4920,132 @@ class WheelFrame(wx.Frame):
             self.on_spin(None)
         else:
             self.append_feedback("You can't spin right now.")
+
+    def _say_lines(self, lines):
+        """Speak (voice, text) lines in order on the speech line.
+
+        voice is "vanna", "pat" or "announcer". With Fish Audio,
+        each line is queued in order on the shared speech line,
+        so nobody talks over anybody. Without it, the Windows
+        voice says them all, in order, in one background thread.
+        """
+        lines = [(v, t) for v, t in lines if t]
+        if not lines:
+            return
+        if not _load_fish_audio_key() or not SOUND_AVAILABLE:
+            def _all():
+                for _v, text in lines:
+                    _speak_windows_blocking(text)
+            threading.Thread(target=_all, daemon=True).start()
+            return
+        speakers = {"vanna": speak_text_vanna, "pat": speak_text_pat,
+                    "announcer": speak_text_announcer}
+        for voice, text in lines:
+            started, _reason = speakers[voice](
+                text, on_failed=lambda r, t=text: wx.CallAfter(
+                    speak_text_windows, t))
+            if not started:
+                speak_text_windows(text)
+
+    def _start_spelling_word(self, number, first=False):
+        """Start a spelling word, in place of a toss-up.
+
+        Vanna says the word, Pat says "Spell this word.", Vanna
+        says the word again, Pat spells it slowly, then Vanna
+        says the first letter to type.
+        """
+        g = self.game
+        word = g.start_spelling_word(number)
+        name = g.players[g.spelling_player]["name"]
+        spoken = word.lower()
+        self.spell_ctrl.ChangeValue("")
+        self.set_feedback(
+            f"Spelling Word {number} of {SPELLING_WORDS}, for "
+            f"${SPELLING_PRIZE:,}!\n"
+            f"The word is: {spoken}.\n"
+            f"{name}, listen to Vanna and Pat, then type each "
+            "letter Vanna says in the box, one at a time. Spell "
+            "the word right to win $1,000.")
+        self.update_all()
+        lines = []
+        if first:
+            lines.append(("announcer",
+                          "Let's start with a spelling word, for one "
+                          "thousand dollars!"))
+        lines += [("vanna", f"{spoken.capitalize()}."),
+                  ("pat", "Spell this word."),
+                  ("vanna", f"The word is {spoken}.")]
+        lines += [("pat", f"{letter}.") for letter in word]
+        lines.append(("vanna", f"Type {word[0]}."))
+        self._say_lines(lines)
+        self.spell_ctrl.SetFocus()
+
+    def on_spell_text(self, event):
+        """A letter was typed in the spelling box."""
+        g = self.game
+        if not g.spelling_active:
+            return
+        letters = "".join(ch for ch in self.spell_ctrl.GetValue().upper()
+                          if ch.isalpha())
+        typed = g.spelling_typed
+        if len(letters) <= len(typed) or not letters.startswith(typed):
+            # Backspace or a non-letter: put back what is right.
+            self.spell_ctrl.ChangeValue(typed.lower())
+            self.spell_ctrl.SetInsertionPointEnd()
+            return
+        for ch in letters[len(typed):]:
+            result, letter = g.spell_letter(ch)
+            if result == "correct":
+                self.append_feedback(f"Right! Now type {letter}.")
+                self._say_lines([("vanna", f"Type {letter}.")])
+            elif result == "done":
+                self._finish_spelling_word(True)
+                return
+            elif result == "wrong":
+                self._finish_spelling_word(False, ch, letter)
+                return
+        self.spell_ctrl.ChangeValue(g.spelling_typed.lower())
+        self.spell_ctrl.SetInsertionPointEnd()
+        self.update_all()
+
+    def _finish_spelling_word(self, won, typed=None, right=None):
+        """Spelling word over: win $1,000, or the wrong answer."""
+        g = self.game
+        player = g.players[g.spelling_player]
+        word = g.spelling_word
+        spelled = ", ".join(word)
+        if won:
+            if not self._play_file_sound(BELL_FILE):
+                self.sound.play("win")
+            self.append_feedback(
+                f"That's right! {word.lower()} is spelled {spelled}. "
+                f"{player['name']} wins $1,000 and now has "
+                f"${player['bank']:,}.")
+            self._say_lines([("pat", "That's right! You win one "
+                                     "thousand dollars!")])
+        else:
+            if not self._play_file_sound(WRONG_FILE):
+                self.sound.play("boop")
+            self.append_feedback(
+                f"Sorry, {typed} is not right. The right letter is "
+                f"{right}. {word.lower()} is spelled {spelled}. No "
+                "money this time.")
+            self._say_lines([("vanna", f"The right letter is {right}.")])
+        self.spell_ctrl.ChangeValue("")
+        self.update_all()
+        # Wait for the bell or the wrong-answer sound (2.4 s).
+        wx.CallLater(2600, self._after_spelling_word)
+
+    def _after_spelling_word(self):
+        """Next spelling word, or Round 1 after the last one."""
+        g = self.game
+        if not g.in_game() or not g.spelling_segment:
+            return
+        if g.spelling_number < SPELLING_WORDS:
+            self._start_spelling_word(g.spelling_number + 1)
+            return
+        self._say_lines([("pat", "Now let's play Round 1.")])
+        self._start_main_after_tossup()
 
     def on_hear_wheel(self, event):
         """Pat reads the wedges on this round's wheel."""
@@ -4468,6 +5170,10 @@ class WheelFrame(wx.Frame):
         """
         if not text:
             return
+        # NVDA says the letter at once, so Ashley always knows
+        # it straight away; Vanna then says it in her own voice
+        # when her turn on the speech line comes.
+        nvda_say(text)
         started, _reason = speak_text_vanna(
             text,
             on_failed=lambda r: wx.CallAfter(
@@ -4506,6 +5212,8 @@ class WheelFrame(wx.Frame):
         g = self.game
         if not g.in_game() or g.game_over or g.round_over:
             return
+        if g.spelling_segment:
+            return
         if not g.tossup_active and not g.is_npc(g.current):
             return
         self._npc_scheduled = True
@@ -4520,6 +5228,8 @@ class WheelFrame(wx.Frame):
         self._npc_scheduled = False
         g = self.game
         if not g.in_game() or g.game_over or self.spinning:
+            return
+        if g.spelling_segment:
             return
         if g.tossup_active:
             # A toss-up has no current turn: any NPC can
@@ -4753,29 +5463,52 @@ class WheelFrame(wx.Frame):
         self._apply_name_enabling()
         event.Skip()
 
-    def _end_intro(self):
-        """Stop the intro's voices when the game starts.
-
-        The recorded Pat welcome is 66 seconds long, and the
-        announcer recording is 32. If Start Game is pressed
-        while either is playing (or before it has started),
-        Pat's Fish Audio voice would read the first board on
-        top of a recorded Pat. So the intro timer stops (no
-        later step plays) and both recorded voices stop. The
-        music is left alone.
-        """
+    def _intro_busy(self):
+        """True while the intro still has a step to play, or one
+        of its recorded voices (chant, announcer, clapping, Pat)
+        is still playing. Safe to call from the speech thread."""
         try:
-            self.intro_timer.Stop()
+            if self.intro_started and self.intro_step < len(INTRO_STEPS):
+                return True
+            for filename in (CHANT_FILE, ANNOUNCER_FILE,
+                             CLAPPING_FILE, HOST_FILE):
+                channel = self._file_channels.get(filename)
+                if channel is not None and channel.get_busy():
+                    return True
         except Exception:
-            pass
-        self.intro_step = len(INTRO_STEPS)
-        for filename in (ANNOUNCER_FILE, HOST_FILE):
-            self._stop_file_sound(filename)
+            return False
+        return False
+
+    def _end_intro(self):
+        """Let the intro finish before the game's voices start.
+
+        The intro (chant, theme, announcer, clapping, and the
+        66-second recorded Pat welcome) plays all the way
+        through, even if Start Game is pressed early. Pat's
+        Fish Audio voice, Vanna and the NPCs wait on the
+        speech line until the intro is done, so the recorded
+        Pat and the Fish Audio Pat never talk at once.
+        """
+        if not self._intro_busy():
+            return
+
+        def _wait_for_intro():
+            waited = 0.0
+            # Never wait more than 3 minutes, even if a sound
+            # channel misbehaves.
+            while self._intro_busy() and waited < 180:
+                time.sleep(0.25)
+                waited += 0.25
+
+        _enqueue_speech(_wait_for_intro, ("wait for intro",))
 
     def on_start_game(self, event):
         self._end_intro()
         self.spin_timer.Stop()
         self.spinning = False
+        # Easy spelling words: read the toggle before the game
+        # starts, so every puzzle this game follows it.
+        self.game.easy_words = bool(self.easy_box.GetValue())
         # NPC game (the default, box ticked): Ashley plus
         # Christina, Clyde McBride and Arnold, each in
         # their own voice. Unticked: human players only,
@@ -4785,6 +5518,9 @@ class WheelFrame(wx.Frame):
             human = self.name_ctrls[0].GetValue().strip() or "Ashley"
             self.game.start_game_with_npcs(human)
             self._set_setup_enabled(False)
+            if self.game.easy_words:
+                self._start_spelling_word(1, first=True)
+                return
             self.set_feedback(
                 f"Toss-Up 1! {human} plays with three NPCs: "
                 "Christina, Clyde McBride and Arnold, "
@@ -4818,6 +5554,9 @@ class WheelFrame(wx.Frame):
         # for NVDA.
         self.game.start_game(names)
         self._set_setup_enabled(False)
+        if self.game.easy_words:
+            self._start_spelling_word(1, first=True)
+            return
         plural = "s" if count > 1 else ""
         self.set_feedback(
             f"Toss-Up 1! {count} player{plural}, $1,000.\n"
@@ -5205,7 +5944,7 @@ class WheelFrame(wx.Frame):
         else:
             self.sound.play("ding")
             # Vanna shows the toss-up letter on the board.
-            self._speak_vanna(g.vanna_tossup_text(letter))
+            self._speak_vanna(self.game.vanna_tossup_text(letter))
             self.append_feedback(
                 f"Toss-up letter revealed: {letter}. "
                 f"Board: {self.game.tossup_board()}")
@@ -5217,10 +5956,15 @@ class WheelFrame(wx.Frame):
         g = self.game
         if not g.tossup_active:
             return
-        # Who buzzed? One player: that player. More than
-        # one: pick the player from a native list, so NVDA
-        # can read it.
-        if len(g.players) == 1:
+        # Who buzzed? With only one real player (for example
+        # Ashley against the NPCs, who buzz on their own), it is
+        # always that player, so no list is shown. With more
+        # than one real player, pick the player from a native
+        # list, so NVDA can read it.
+        humans = [i for i in range(len(g.players)) if not g.is_npc(i)]
+        if len(humans) == 1:
+            buzzer = humans[0]
+        elif len(g.players) == 1:
             buzzer = 0
         else:
             names = [p["name"] for p in g.players]
@@ -5398,7 +6142,8 @@ class WheelFrame(wx.Frame):
                 f"consonant. It is free, and each time it "
                 f"appears is worth ${value}."
             )
-            self.buy_c_button.SetFocus()
+            focus_target = self.answer_box
+            nvda_say(f"{value} dollars. Type a consonant and press Enter.")
         else:
             if not self._play_file_sound(BANKRUPT_FILE):
                 self.sound.play("bankrupt")
@@ -5407,8 +6152,13 @@ class WheelFrame(wx.Frame):
                 "The turn must pass.\n"
                 "The turn passes to the next player."
             )
-            self.pass_button.SetFocus()
+            focus_target = self.pass_button
+        # Turn the buttons back on FIRST, then move focus: while
+        # the wheel was spinning every button was off, and focus
+        # cannot land on a button that is off (it would be lost,
+        # and NVDA would go quiet).
         self.update_all()
+        focus_target.SetFocus()
         # The wheel spin is announced the way it is on the
         # real show: Pat Sajak says the result out loud in
         # his Fish Audio voice, then reads the board. When
@@ -5876,6 +6626,7 @@ class WheelFrame(wx.Frame):
         self.spin_timer.Stop()
         self.spinning = False
         self.game = WheelGame()
+        self.game.easy_words = EASY_WORDS_MODE
         self._set_setup_enabled(True)
         self.set_feedback(
             "New game ready. Choose the number of players and press "
