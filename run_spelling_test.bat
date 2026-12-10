@@ -1,5 +1,5 @@
 @echo off
-echo Starting NVDA-Friendly Spelling Test Program (wxPython GUI)...
+echo Starting NVDA-Friendly Spelling Wheel of Fortune Spelling Practice (wxPython GUI)...
 echo.
 python spelling_test.py
 pause

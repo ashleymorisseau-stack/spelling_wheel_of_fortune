@@ -4,3 +4,13 @@ __pycache__/
 # Fish Audio API key for Pat's "Hear the board" voice.
 # fish_audio_key.txt lives only on the PC, never on GitHub.
 fish_audio_key.txt
+
+# Local-only files, never pushed (Ashley, 2026-12-09)
+wheel_of_fortune_results_*.txt
+wheel_of_fortune.BACKUP_before_merge_fix.py
+_merge_fix.py
+pull_result.txt
+Sounds/Pat Sajak Reference Id.OLD.txt
+custom_puzzles.json
+nvdaControllerClient.dll
+game_settings.json

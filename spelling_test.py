@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-NVDA-Friendly Spelling Test Program -- wxPython GUI version.
+NVDA-Friendly Spelling Wheel of Fortune Spelling Practice -- wxPython GUI version.
 
 This is now the main program. Run it with:
     python3 spelling_test.py
@@ -370,7 +370,7 @@ class SpellingTest:
             return None
 
 
-HELP_TEXT = """SPELLING TEST PROGRAM HELP
+HELP_TEXT = """SPELLING WHEEL OF FORTUNE SPELLING PRACTICE HELP
 
 How to use:
 - Choose your difficulty level, then press Start Round.
@@ -413,10 +413,10 @@ class SpellingTestFrame(wx.Frame):
     def __init__(self):
         super().__init__(
             parent=None,
-            title="Spelling Test Program - NVDA Friendly",
+            title="Spelling Wheel of Fortune Spelling Practice - NVDA Friendly",
             size=(640, 620),
         )
-        self.SetName("Spelling Test Program window")
+        self.SetName("Spelling Wheel of Fortune Spelling Practice window")
 
         self.test = SpellingTest()
         self.current_word_index = 0
@@ -433,7 +433,7 @@ class SpellingTestFrame(wx.Frame):
         # --- Welcome / instructions (plain text, read by NVDA) ---
         intro = wx.StaticText(
             panel,
-            label="Welcome to the NVDA-Friendly Spelling Test Program. "
+            label="Welcome to the NVDA-Friendly Spelling Wheel of Fortune Spelling Practice. "
                   "Choose a difficulty, press Start Round, then spell "
                   "each word. You have 3 attempts per word, 10 words per round.",
         )
@@ -575,7 +575,7 @@ class SpellingTestFrame(wx.Frame):
         panel.SetSizer(sizer)
         self.Centre()
         self.set_feedback(
-            "Welcome to the NVDA-Friendly Spelling Test Program.\n"
+            "Welcome to the NVDA-Friendly Spelling Wheel of Fortune Spelling Practice.\n"
             "Choose a difficulty and press Start Round."
         )
         self.update_status_label()
@@ -826,7 +826,7 @@ class SpellingTestFrame(wx.Frame):
             if filepath:
                 wx.MessageBox(
                     f"Results saved to:\n{os.path.basename(filepath)}\n\n"
-                    "Thank you for using the Spelling Test Program!",
+                    "Thank you for using the Spelling Wheel of Fortune Spelling Practice!",
                     "Results saved",
                     wx.OK | wx.ICON_INFORMATION,
                 )
@@ -834,7 +834,7 @@ class SpellingTestFrame(wx.Frame):
                 wx.MessageBox(
                     "Results could not be saved. Check that you can write "
                     "to the program folder.\n\n"
-                    "Thank you for using the Spelling Test Program!",
+                    "Thank you for using the Spelling Wheel of Fortune Spelling Practice!",
                     "Results not saved",
                     wx.OK | wx.ICON_INFORMATION,
                 )

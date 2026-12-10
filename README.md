@@ -1,6 +1,6 @@
-# NVDA-Friendly Spelling Test Program
+# Spelling Wheel of Fortune
 
-An accessible spelling test program designed specifically for screen reader users, particularly NVDA. The program features adaptive difficulty levels and tests spelling skills with words ranging from 2nd grade to advanced vocabulary.
+Spelling Wheel of Fortune is an NVDA-friendly Wheel of Fortune game for learning to spell, with Pat and Vanna voices and Easy, Medium and Hard grade levels from Kindergarten to Grade 7. Start it with spelling_wheel_of_fortune.py, or with play_spelling_wheel_of_fortune.bat to get the latest version first. This folder also has a spelling practice program (spelling_test.py) with adaptive difficulty levels.
 
 **The program is now a wxPython window, not a command-line program.** Run `spelling_test.py` and a window opens. The old command-line version is retired and is kept only in `spelling_test_cli_legacy.py` for reference. It is not run by anything in this repo.
 
@@ -126,7 +126,7 @@ This GUI was written and checked on Linux, where wxPython is not installed, so i
 ## Sample Session
 
 ```
-Welcome to the NVDA-Friendly Spelling Test Program.
+Welcome to the NVDA-Friendly Spelling Wheel of Fortune Spelling Practice.
 
 Round 1 started.
 Difficulty: Medium (4th-7th Grade): Moderate difficulty with some tricky spellings

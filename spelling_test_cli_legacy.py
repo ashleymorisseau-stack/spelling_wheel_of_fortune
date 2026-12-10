@@ -6,7 +6,7 @@
 #
 #!/usr/bin/env python3
 """
-NVDA-Friendly Spelling Test Program
+NVDA-Friendly Spelling Wheel of Fortune Spelling Practice
 Designed for accessibility with screen readers
 """
 
@@ -445,7 +445,7 @@ class SpellingTest:
     def show_help(self):
         """Display help information"""
         help_text = """
-SPELLING TEST PROGRAM HELP
+SPELLING WHEEL OF FORTUNE SPELLING PRACTICE HELP
 =========================
 
 How to use:
@@ -488,7 +488,7 @@ Tips:
     
     def run(self):
         """Main program loop"""
-        self.announce("Welcome to the NVDA-Friendly Spelling Test Program!")
+        self.announce("Welcome to the NVDA-Friendly Spelling Wheel of Fortune Spelling Practice!")
         self.announce("This program will test your spelling with words of varying difficulty.")
         self.announce("Type 'help' for instructions or 'quit' to exit.")
         self.announce("")
@@ -503,7 +503,7 @@ Tips:
                 if self.session_results:
                     self.announce("Saving your results...")
                     self.save_results()
-                self.announce("Thank you for using the Spelling Test Program!")
+                self.announce("Thank you for using the Spelling Wheel of Fortune Spelling Practice!")
                 break
             elif command == 'help':
                 self.show_help()
@@ -516,14 +516,14 @@ Tips:
                         if self.session_results:
                             self.announce("Saving your results...")
                             self.save_results()
-                        self.announce("Thank you for using the Spelling Test Program!")
+                        self.announce("Thank you for using the Spelling Wheel of Fortune Spelling Practice!")
                         break
                 else:
                     # User quit during round
                     if self.session_results:
                         self.announce("Saving your results...")
                         self.save_results()
-                    self.announce("Thank you for using the Spelling Test Program!")
+                    self.announce("Thank you for using the Spelling Wheel of Fortune Spelling Practice!")
                     break
             else:
                 self.announce("Unknown command. Type 'help' for instructions.")
