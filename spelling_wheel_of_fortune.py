@@ -6041,7 +6041,6 @@ class WheelFrame(wx.Frame):
         g = self.game
         name = g.players[self._spin_player]["name"]
         if kind == "dollars":
-            self.sound.play("cash")
             letter = g.spell_next_letter()
             self.append_feedback(
                 f"Spin: ${value:,}! {name}, type the next letter: "
@@ -6509,9 +6508,21 @@ class WheelFrame(wx.Frame):
                 self._after_tossup(
                     intro_line=f"No one solved the {label.lower()}.")
 
-    def on_spin(self, event):
+    def on_spin(self, event, _waited=0):
         if self.spinning:
             return
+        # Sounds take turns: the spin (and its wheel sound) waits
+        # until Pat and Vanna have finished talking, for up to
+        # about 8 seconds. Pressing Spin again while it waits
+        # does nothing extra.
+        if not _speech_line_idle() and _waited < 20:
+            if _waited == 0:
+                if getattr(self, "_spin_queued", False):
+                    return
+                self._spin_queued = True
+            wx.CallLater(400, self.on_spin, None, _waited + 1)
+            return
+        self._spin_queued = False
         spell = self.game.spell_round_active()
         if spell:
             if self.game.spell_waiting:
