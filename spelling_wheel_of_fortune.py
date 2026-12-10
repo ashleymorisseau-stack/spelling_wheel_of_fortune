@@ -542,9 +542,16 @@ _speech_queue = queue.Queue()
 _speech_waiting = set()
 _speech_lock = threading.Lock()
 _speech_worker_started = False
+_speech_pending = 0   # lines and sounds waiting or playing
+
+
+def _speech_line_idle():
+    """True when nothing is waiting or playing on the speech line."""
+    return _speech_pending <= 0
 
 
 def _speech_worker():
+    global _speech_pending
     while True:
         job, key = _speech_queue.get()
         with _speech_lock:
@@ -553,6 +560,9 @@ def _speech_worker():
             job()
         except Exception:
             pass
+        finally:
+            with _speech_lock:
+                _speech_pending -= 1
 
 
 def _enqueue_speech(job, key):
@@ -561,12 +571,13 @@ def _enqueue_speech(job, key):
     Returns True when it is queued, or when the same line (key)
     is already waiting. Never raises.
     """
-    global _speech_worker_started
+    global _speech_worker_started, _speech_pending
     try:
         with _speech_lock:
             if key in _speech_waiting:
                 return True
             _speech_waiting.add(key)
+            _speech_pending += 1
             if not _speech_worker_started:
                 threading.Thread(target=_speech_worker,
                                  daemon=True).start()
@@ -1553,7 +1564,8 @@ EASY_WORDS_CATEGORY = "Little Words"
 # harder as the show goes on, Kindergarten up to Grade 6, all
 # easy words. Each new scene moves up one level:
 # spelling words = Kindergarten, Round 1 = Grade 1, Round 2 =
-# Grade 2, Round 3 = Grade 3, Triple Toss-Up = Grade 4,
+# Grade 2, Round 3 = Grade 3, Triple Toss-Up = Kindergarten
+# spelling words (Grade 4 only with easy words off),
 # Round 4 = Grade 5, Bonus Round = Grade 6.
 LEVELS = [
     ("Kindergarten", [
@@ -1581,6 +1593,14 @@ LEVELS = [
 EASY_TWO_LETTER_WORDS = LEVELS[0][1]
 SPELLING_PRIZE = 1000
 SPELLING_WORDS = 2
+# Triple Toss-Up with easy words on: three spelling words, the
+# easiest (Kindergarten) words, $2,000 each.
+TRIPLE_SPELLING_WORDS = 3
+# Spelling rounds (easy words on, Rounds 1-4): each turn is one
+# spin, then the next letter of the word, which Vanna calls out.
+# The computer players get their letter right this often.
+NPC_SPELL_RIGHT = 0.85
+_PRIZE_WORDS = {1000: "one thousand dollars", 2000: "two thousand dollars"}
 # A short sentence for each spelling word, so a 2-letter word is
 # easy to hear clearly: "my, as in: This is my dog."
 SPELLING_EXAMPLES = {
@@ -1699,6 +1719,12 @@ class WheelGame:
         self.spelling_word = ""
         self.spelling_typed = ""
         self.spelling_player = 0
+        self.spelling_kind = "opening"
+        self.spelling_prize = SPELLING_PRIZE
+        # Spelling rounds: True while the player who spun must
+        # call the next letter; spell_value is that spin's money.
+        self.spell_waiting = False
+        self.spell_value = 0
         # Which toss-up is running: number 1 or 2 for the
         # opening toss-ups, 1-3 for the Triple Toss-Up.
         # tossup_kind is "opening" or "triple"; tossup_prize
@@ -1734,6 +1760,8 @@ class WheelGame:
     def _new_phrase(self):
         """Clear the guessed-letter list for a new phrase."""
         self.guessed_letters = set()
+        self.spell_waiting = False
+        self.spell_value = 0
         # Real-show turn: the amount the last money spin landed
         # on, waiting for its consonant call (0 when no call is
         # waiting), and whether the last call was a letter that
@@ -1851,18 +1879,30 @@ class WheelGame:
         category = random.choice(list(CATEGORY_PHRASES))
         return category, random.choice(CATEGORY_PHRASES[category])
 
-    def start_spelling_word(self, number):
-        """Start spelling word number (1 or 2), in place of a
-        toss-up. Returns the word.
+    def start_spelling_word(self, number, kind="opening"):
+        """Start spelling word number, in place of a toss-up.
+
+        kind "opening": the two words at the start of the game,
+        $1,000 each. kind "triple": the three Triple Toss-Up
+        words after Round 3, $2,000 each. Both use the easiest
+        (Kindergarten) words. Returns the word.
 
         The word goes to a human player: Ashley in an NPC
-        game; in a humans-only game, word 1 to the first
-        player and word 2 to the second (or the first again
-        for one player).
+        game; in a humans-only game, the human players take
+        turns (or the first one plays them all for one player).
         """
         self.tossup_active = False
         self.spelling_segment = True
         self.spelling_active = True
+        self.spelling_kind = kind
+        self.spelling_prize = (TRIPLE_TOSSUP_PRIZE if kind == "triple"
+                               else SPELLING_PRIZE)
+        if kind == "triple":
+            if number == 1:
+                self.triple_started = True
+                self.triple_done = False
+                self.triple_winners = []
+            self.triple_index = number - 1
         self.spelling_number = number
         self.spelling_word = self._pick_easy_word()
         self.spelling_typed = ""
@@ -1893,7 +1933,11 @@ class WheelGame:
         self.spelling_typed += letter
         if self.spelling_typed == self.spelling_word:
             self.spelling_active = False
-            self.players[self.spelling_player]["bank"] += SPELLING_PRIZE
+            self.players[self.spelling_player]["bank"] += self.spelling_prize
+            if self.spelling_kind == "triple":
+                # The last Triple Toss-Up winner starts Round 4.
+                self.triple_winners.append(self.spelling_player)
+                return ("done", expected)
             # The last word's winner starts Round 1, like the
             # Toss-Up 2 winner did (see start_round_1).
             if self.spelling_number >= SPELLING_WORDS:
@@ -3118,6 +3162,99 @@ class WheelGame:
         self.must_pass = True
         return False
 
+    # --- Spelling rounds (easy words on, Rounds 1 to 4) -------------
+
+    def spell_round_active(self):
+        """True in Rounds 1-4 with easy words on. Each turn is one
+        spin, then the next letter of the word."""
+        return bool(self.easy_words and 1 <= self.round_number <= 4
+                    and self.players and not self.round_over
+                    and not self.game_over and not self.bonus_active
+                    and not self.tossup_active
+                    and not self.spelling_segment)
+
+    def spell_next_letter(self):
+        """The next letter of the word still to spell, or ""."""
+        for ch, rev in zip(self.phrase, self.positions_revealed):
+            if ch != " " and not rev:
+                return ch
+        return ""
+
+    def spell_pass_turn(self):
+        """The turn goes to the next player."""
+        self.spell_waiting = False
+        self.spell_value = 0
+        self.current = (self.current + 1) % len(self.players)
+        self.spun = False
+        self.must_pass = False
+
+    def spell_spin(self):
+        """One spin in a spelling round. Returns (kind, value):
+          ("dollars", amount) - call the next letter for amount
+          ("bankrupt", 0)     - this round's money is lost, the
+                                turn passes
+          ("lose_turn", 0)    - the turn passes
+          ("none", 0)         - no spin now
+        Mystery and Express wedges count as $1,000."""
+        if not self.spell_round_active() or self.spell_waiting:
+            return ("none", 0)
+        self.spins += 1
+        space = random.choice(wheel_spaces_for_round(self.round_number))
+        if space == "BANKRUPT":
+            i = self.current
+            start = (self.round_start_banks[i]
+                     if i < len(self.round_start_banks) else 0)
+            self.players[i]["bank"] = min(self.players[i]["bank"], start)
+            self.spell_pass_turn()
+            return ("bankrupt", 0)
+        if space == "BANKRUPTCY":
+            self.spell_pass_turn()
+            return ("lose_turn", 0)
+        self.spell_value = space if isinstance(space, int) else 1000
+        self.spell_waiting = True
+        self.spun = True
+        return ("dollars", self.spell_value)
+
+    def spell_type_letter(self, letter):
+        """The player who spun calls the next letter. Returns
+        (result, right_letter):
+          ("correct", L) - right: L goes up, the money is won,
+                           the turn passes
+          ("done", L)    - right, and it was the last letter:
+                           this player wins the round
+          ("wrong", L)   - wrong: no money, the turn passes and
+                           the next player gets the same letter
+          ("none", "")   - nobody is waiting to call a letter"""
+        if not self.spell_waiting:
+            return ("none", "")
+        expected = self.spell_next_letter()
+        value = self.spell_value
+        self.spell_waiting = False
+        letter = (letter or "").strip().upper()[:1]
+        if letter != expected:
+            self.spell_pass_turn()
+            return ("wrong", expected)
+        for i, (ch, rev) in enumerate(zip(self.phrase,
+                                          self.positions_revealed)):
+            if ch != " " and not rev:
+                self.positions_revealed[i] = True
+                break
+        self.letters_on_board.add(expected)
+        self.players[self.current]["bank"] += value
+        if not self.spell_next_letter():
+            self.attempt_solve(self.phrase)
+            return ("done", expected)
+        self.spell_pass_turn()
+        return ("correct", expected)
+
+    def npc_spell_letter(self):
+        """The letter a computer player calls: usually right."""
+        expected = self.spell_next_letter()
+        if not expected or random.random() < NPC_SPELL_RIGHT:
+            return expected
+        return random.choice([c for c in "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+                              if c != expected])
+
     def pass_turn(self):
         if self.game_over or self.round_over:
             return
@@ -3538,6 +3675,16 @@ Keyboard:
 """
 
 
+def _turn_taking_sounds():
+    """Short sounds that wait their turn on the speech line, so a
+    sound never plays on top of a voice or another sound. Long
+    background music (theme, Solve Music, the clock, the spin
+    sound, the intro) still plays the old way."""
+    return {BELL_FILE, WRONG_FILE, PUZZLE_FILE, NEXT_SCENE_FILE,
+            END_CREDITS_FILE, BANKRUPT_FILE, BUY_VOWEL_BELL_FILE,
+            BUY_VOWEL_CHA_CHING_FILE}
+
+
 class WheelFrame(wx.Frame):
     """One window: setup area, game area, action buttons, feedback."""
 
@@ -3552,6 +3699,8 @@ class WheelFrame(wx.Frame):
         self.game = WheelGame()
         self.game.easy_words = EASY_WORDS_MODE
         self._npc_scheduled = False  # an NPC step is already queued
+        # Plain letter keys never press a button (see _on_char_hook).
+        self.Bind(wx.EVT_CHAR_HOOK, self._on_char_hook)
         self.sound = SoundBank()
         self.feedback_history = []
         self.spinning = False
@@ -4110,6 +4259,8 @@ class WheelFrame(wx.Frame):
             self._report_sound_error(
                 f"{filename} did not play: pygame is not available.")
             return False
+        if filename in _turn_taking_sounds():
+            return self._queue_file_sound(filename)
         base = os.path.dirname(os.path.abspath(__file__))
         wav_path = _wav_sibling(filename)
         tried = []
@@ -4154,6 +4305,44 @@ class WheelFrame(wx.Frame):
             "did not play.")
         return False
 
+    def _queue_file_sound(self, filename):
+        """Play a short sound on the speech line, after any voice
+        or sound already waiting, so two never play at once.
+        Returns True when it is queued."""
+        base = os.path.dirname(os.path.abspath(__file__))
+        paths = [p for p in (_wav_sibling(filename),
+                             os.path.join(base, "Sounds", filename))
+                 if p and os.path.isfile(p)]
+        if not paths:
+            self._report_sound_error(
+                f"{filename} did not play: file missing. The game "
+                "still works, but that sound did not play.")
+            return False
+
+        def _job():
+            error = None
+            for path in paths:
+                try:
+                    sound = pygame.mixer.Sound(path)
+                    channel = sound.play()
+                    if channel is None:
+                        raise RuntimeError("no free mixer channel")
+                    while channel.get_busy():
+                        time.sleep(0.05)
+                    return
+                except Exception as exc:
+                    error = exc
+            try:
+                wx.CallAfter(
+                    self._report_sound_error,
+                    f"{filename} did not play: {error}. The game "
+                    "still works, but that sound did not play.")
+            except Exception:
+                pass
+
+        self._sound_turns = getattr(self, "_sound_turns", 0) + 1
+        return _enqueue_speech(_job, ("sound", filename, self._sound_turns))
+
     def _play_round_end_sounds(self):
         """Sounds for the end of Rounds 1 to 4, after a solve.
 
@@ -4171,10 +4360,10 @@ class WheelFrame(wx.Frame):
             if self.game.round_over and not self.game.tossup_active:
                 self._play_file_sound(NEXT_SCENE_FILE)
 
-        if self._play_file_sound(END_CREDITS_FILE):
-            wx.CallLater(END_CREDITS_MS, _next_scene)
-        else:
-            _next_scene()
+        # Both wait their turn on the speech line, so End
+        # Credits plays first and the next-scene sound after it.
+        self._play_file_sound(END_CREDITS_FILE)
+        _next_scene()
 
     def _stop_file_sound(self, filename):
         """Stop one file sound if it is still playing."""
@@ -4397,6 +4586,7 @@ class WheelFrame(wx.Frame):
         """Refresh every label and button state, then the answer
         choice buttons, from the game state."""
         self._update_all_inner()
+        self._apply_spell_round_buttons()
         try:
             self._refresh_choice_buttons()
         except Exception:
@@ -4405,14 +4595,22 @@ class WheelFrame(wx.Frame):
     def _update_all_inner(self):
         """Refresh every label and button state from the game state."""
         g = self.game
-        self.spell_ctrl.Enable(bool(g.in_game() and g.spelling_active))
+        self.spell_ctrl.Enable(bool(g.in_game() and (
+            g.spelling_active
+            or (g.spell_round_active() and g.spell_waiting
+                and not g.is_npc(g.current)))))
         if g.in_game() and g.spelling_segment:
             # Spelling words: only the text box is live.
             name = g.players[g.spelling_player]["name"]
             left = len(g.spelling_word) - len(g.spelling_typed)
-            self.category_label.SetLabel(
-                f"Spelling Word {g.spelling_number} of "
-                f"{SPELLING_WORDS}! ${SPELLING_PRIZE:,}")
+            if g.spelling_kind == "triple":
+                title = (f"Triple Toss-Up {g.spelling_number} of "
+                         f"{TRIPLE_SPELLING_WORDS}! Spelling word, "
+                         f"${g.spelling_prize:,}")
+            else:
+                title = (f"Spelling Word {g.spelling_number} of "
+                         f"{SPELLING_WORDS}! ${g.spelling_prize:,}")
+            self.category_label.SetLabel(title)
             self.phrase_label.SetLabel(
                 " ".join(list(g.spelling_typed) + ["_"] * left))
             self.turn_label.SetLabel(
@@ -4975,10 +5173,10 @@ class WheelFrame(wx.Frame):
         if not lines:
             return
         if not _load_fish_audio_key() or not SOUND_AVAILABLE:
-            def _all():
-                for _v, text in lines:
-                    _speak_windows_blocking(text)
-            threading.Thread(target=_all, daemon=True).start()
+            # Windows voice, still one line at a time on the
+            # shared speech line.
+            for _v, text in lines:
+                speak_text_windows(text)
             return
         speakers = {"vanna": speak_text_vanna, "pat": speak_text_pat,
                     "announcer": speak_text_announcer}
@@ -4989,8 +5187,10 @@ class WheelFrame(wx.Frame):
             if not started:
                 speak_text_windows(text)
 
-    def _start_spelling_word(self, number, first=False):
-        """Start a spelling word, in place of a toss-up.
+    def _start_spelling_word(self, number, first=False, kind="opening"):
+        """Start a spelling word: one of the two at the start of the
+        game (kind "opening", $1,000) or a Triple Toss-Up word
+        (kind "triple", $2,000).
 
         Vanna says the word clearly, with a short sentence. Pat
         says the player's name, then "spell the word." Vanna
@@ -4998,22 +5198,30 @@ class WheelFrame(wx.Frame):
         says the first letter to type.
         """
         g = self.game
-        word = g.start_spelling_word(number)
+        word = g.start_spelling_word(number, kind)
         name = g.players[g.spelling_player]["name"]
         spoken = word.lower()
         example = SPELLING_EXAMPLES.get(word, "")
+        prize = g.spelling_prize
+        if kind == "triple":
+            title = f"Triple Toss-Up {number} of {TRIPLE_SPELLING_WORDS}"
+        else:
+            title = f"Spelling Word {number} of {SPELLING_WORDS}"
         self.spell_ctrl.ChangeValue("")
         self.set_feedback(
-            f"Spelling Word {number} of {SPELLING_WORDS}, for "
-            f"${SPELLING_PRIZE:,}!\n"
+            f"{title}, for ${prize:,}!\n"
             f"The word is: {spoken}."
             + (f" As in: {example}" if example else "") + "\n"
             f"{name}, listen to Vanna and Pat, then type each "
             "letter Vanna says in the box, one at a time. Spell "
-            "the word right to win $1,000.")
+            f"the word right to win ${prize:,}.")
         self.update_all()
         lines = []
-        if first:
+        if first and kind == "triple":
+            lines.append(("announcer",
+                          "It's the Triple Toss-Up! Three spelling "
+                          "words, for two thousand dollars each!"))
+        elif first:
             lines.append(("announcer",
                           "Let's start with a spelling word, for one "
                           "thousand dollars!"))
@@ -5022,7 +5230,7 @@ class WheelFrame(wx.Frame):
                          if example else "")))
         lines += [("pat", f"{name}, spell the word."),
                   ("vanna", f"The word is: {spoken}.")]
-        lines += [("pat", f"{letter}.") for letter in word]
+        lines.append(("pat", "... ".join(word) + "."))
         lines.append(("vanna", f"Type {word[0]}."))
         self._say_lines(lines)
         self.spell_ctrl.SetFocus()
@@ -5030,6 +5238,17 @@ class WheelFrame(wx.Frame):
     def on_spell_text(self, event):
         """A letter was typed in the spelling box."""
         g = self.game
+        if g.spell_round_active() and g.spell_waiting \
+                and not g.is_npc(g.current):
+            letters = [ch for ch in self.spell_ctrl.GetValue().upper()
+                       if ch.isalpha()]
+            self.spell_ctrl.ChangeValue("")
+            if letters:
+                ch = letters[0]
+                self.append_feedback(f"{ch}.")
+                self._say_lines([("pat", f"{ch}.")])
+                self._spell_letter_result(ch)
+            return
         if not g.spelling_active:
             return
         letters = "".join(ch for ch in self.spell_ctrl.GetValue().upper()
@@ -5065,38 +5284,54 @@ class WheelFrame(wx.Frame):
         word = g.spelling_word
         spelled = ", ".join(word)
         if won:
-            if not self._play_file_sound(BELL_FILE):
-                self.sound.play("win")
             self.append_feedback(
                 f"That's right! {word.lower()} is spelled {spelled}. "
-                f"{player['name']} wins $1,000 and now has "
+                f"{player['name']} wins ${g.spelling_prize:,} and now has "
                 f"${player['bank']:,}.")
             # Pat says the last letter typed, then spells the
             # whole word back before the win line.
+            # One at a time: Pat says the last letter, then the
+            # bell, then Pat spells the word back.
+            self._say_lines([("pat", f"{typed}.")])
+            if not self._play_file_sound(BELL_FILE):
+                self.sound.play("win")
             self._say_lines([
-                ("pat", f"{typed}."),
                 ("pat", f"That's right! {spelled}. {word.lower()}. "
-                        "You win one thousand dollars!")])
+                        "You win "
+                        f"{_PRIZE_WORDS.get(g.spelling_prize, 'the money')}!")])
         else:
-            if not self._play_file_sound(WRONG_FILE):
-                self.sound.play("boop")
             self.append_feedback(
                 f"Sorry, {typed} is not right. The right letter is "
                 f"{right}. {word.lower()} is spelled {spelled}. No "
                 "money this time.")
             # Pat says the letter that was typed, then Vanna says
             # the right one.
-            self._say_lines([("pat", f"{typed}."),
-                             ("vanna", f"The right letter is {right}.")])
+            self._say_lines([("pat", f"{typed}.")])
+            if not self._play_file_sound(WRONG_FILE):
+                self.sound.play("boop")
+            self._say_lines([("vanna", f"The right letter is {right}.")])
         self.spell_ctrl.ChangeValue("")
         self.update_all()
         # Wait for the bell or the wrong-answer sound (2.4 s).
         wx.CallLater(2600, self._after_spelling_word)
 
     def _after_spelling_word(self):
-        """Next spelling word, or Round 1 after the last one."""
+        """Next spelling word, or move on after the last one:
+        Round 1 after the opening words, or the Start Round 4
+        button after the Triple Toss-Up words."""
         g = self.game
         if not g.in_game() or not g.spelling_segment:
+            return
+        if g.spelling_kind == "triple":
+            if g.spelling_number < TRIPLE_SPELLING_WORDS:
+                self._start_spelling_word(g.spelling_number + 1,
+                                          kind="triple")
+                return
+            g.spelling_segment = False
+            self._finish_triple_tossup()
+            self._say_lines([("pat", "That's the end of the Triple "
+                                     "Toss-Up. Press Start Round 4 when "
+                                     "you're ready.")])
             return
         if g.spelling_number < SPELLING_WORDS:
             self._start_spelling_word(g.spelling_number + 1)
@@ -5269,7 +5504,7 @@ class WheelFrame(wx.Frame):
         g = self.game
         if not g.in_game() or g.game_over or g.round_over:
             return
-        if g.spelling_segment:
+        if g.spelling_segment or g.spell_round_active():
             return
         if not g.tossup_active and not g.is_npc(g.current):
             return
@@ -5286,7 +5521,7 @@ class WheelFrame(wx.Frame):
         g = self.game
         if not g.in_game() or g.game_over or self.spinning:
             return
-        if g.spelling_segment:
+        if g.spelling_segment or g.spell_round_active():
             return
         if g.tossup_active:
             # A toss-up has no current turn: any NPC can
@@ -5445,7 +5680,8 @@ class WheelFrame(wx.Frame):
                 self._speak_vanna(g.vanna_reveal_text(letter, count))
         elif action == "solve":
             if result.get("solved"):
-                self.sound.play("win")
+                if not self._play_file_sound(BELL_FILE):
+                    self.sound.play("win")
                 self._play_round_end_sounds()
                 winner = g.players[g.round_winner]
                 line = f"{name} solved Round {g.round_number}!"
@@ -5458,7 +5694,8 @@ class WheelFrame(wx.Frame):
                 self._speak_npc(name, line)
         elif action == "buzz":
             if result.get("solved"):
-                self.sound.play("win")
+                if not self._play_file_sound(BELL_FILE):
+                    self.sound.play("win")
                 winner = g.players[result["player"]]
                 line = (f"{name} solved the toss-up and wins "
                         f"${result.get('prize', 0):,}!")
@@ -5492,7 +5729,8 @@ class WheelFrame(wx.Frame):
             self._speak_npc(name, line)
         elif action == "bonus_solve":
             if result.get("solved"):
-                self.sound.play("win")
+                if not self._play_file_sound(BELL_FILE):
+                    self.sound.play("win")
                 self._play_file_sound(END_CREDITS_FILE)
                 winner = g.players[g.winner]
                 line = f"{name} solved the Bonus Round!"
@@ -5682,7 +5920,8 @@ class WheelFrame(wx.Frame):
                    "Round 3 winner starts Round 4.")
         self.set_feedback(
             "Triple Toss-Up finished! "
-            + (f"Winners: {', '.join(winners)}. " if winners else "")
+            + (f"Winners: {', '.join(dict.fromkeys(winners))}. "
+               if winners else "")
             + who + " Press Start Round 4."
         )
         self.update_all()
@@ -5707,6 +5946,193 @@ class WheelFrame(wx.Frame):
         else:
             self._finish_triple_tossup()
 
+    def _on_char_hook(self, event):
+        """Plain letter keys never press a button.
+
+        On Windows a button's underlined letter works even without
+        Alt while a button has focus, so typing a word on the main
+        window could open Solve the Phrase by accident. Plain letters
+        are ignored unless a text box or list has focus. Alt+letter
+        shortcuts, Enter, Space and the spin keys still work.
+        """
+        key = event.GetKeyCode()
+        plain = not (event.AltDown() or event.ControlDown()
+                     or event.CmdDown())
+        if plain and ord("A") <= key <= ord("Z"):
+            focus = wx.Window.FindFocus()
+            if not isinstance(focus, (wx.TextCtrl, wx.ComboBox, wx.Choice,
+                                      wx.ListBox, wx.SpinCtrl)):
+                if not getattr(self, "_letter_hint_given", False):
+                    self._letter_hint_given = True
+                    self.append_feedback(
+                        "Spin the wheel first, then type the letter "
+                        "Vanna calls in the box."
+                        if self.game.spell_round_active() else
+                        "To type the word, press Solve the Phrase first.")
+                return
+        event.Skip()
+
+    def _tell_round_word(self):
+        """Easy spelling rounds (Rounds 1 to 4): Pat tells the word,
+        then the first player spins."""
+        g = self.game
+        if not g.easy_words or not g.phrase:
+            return
+        self._letter_hint_given = False
+        word = g.phrase.lower()
+        self.append_feedback(
+            f"Your word is: {word}. Spin the wheel, then type the "
+            "letter Vanna calls.")
+        self._say_lines([("pat", f"Your word is: {word}. Spin the "
+                                 "wheel, and Vanna will call each "
+                                 "letter.")])
+        self._spell_next_turn()
+
+    def _apply_spell_round_buttons(self):
+        """Spelling rounds: only Spin (on your turn) and the
+        spelling box (after your spin) are live."""
+        g = self.game
+        if not g.in_game() or not g.spell_round_active():
+            return
+        my_turn = not g.is_npc(g.current)
+        for b in (self.buy_c_button, self.buy_v_button,
+                  self.solve_button, self.pass_button):
+            b.Disable()
+        self.spin_button.Enable(
+            my_turn and not g.spell_waiting and not self.spinning)
+        name = g.players[g.current]["name"]
+        if g.spell_waiting:
+            letter = g.spell_next_letter()
+            self.turn_label.SetLabel(
+                f"Round {g.round_number} - {name}, type {letter} for "
+                f"${g.spell_value:,}.")
+        else:
+            self.turn_label.SetLabel(
+                f"Round {g.round_number} - {name}'s turn to spin.")
+
+    def _spell_next_turn(self):
+        """Hand the spelling round to whoever's turn it is now."""
+        g = self.game
+        self.update_all()
+        if not g.spell_round_active():
+            return
+        name = g.players[g.current]["name"]
+        if g.is_npc(g.current):
+            self.append_feedback(f"{name}'s turn to spin.")
+            wx.CallLater(2500, self._npc_spell_spin)
+        else:
+            self.append_feedback(f"{name}, spin the wheel.")
+            self._say_lines([("pat", f"{name}, spin the wheel.")])
+            self.spin_button.SetFocus()
+
+    def _npc_spell_spin(self):
+        """A computer player spins, once the voices are quiet."""
+        g = self.game
+        if not g.spell_round_active() or not g.is_npc(g.current) \
+                or g.spell_waiting or self.spinning:
+            return
+        if not _speech_line_idle():
+            wx.CallLater(500, self._npc_spell_spin)
+            return
+        self.on_spin(None)
+
+    def _announce_spell_spin(self, kind, value):
+        """Where the wheel stopped, in a spelling round."""
+        g = self.game
+        name = g.players[self._spin_player]["name"]
+        if kind == "dollars":
+            self.sound.play("cash")
+            letter = g.spell_next_letter()
+            self.append_feedback(
+                f"Spin: ${value:,}! {name}, type the next letter: "
+                f"{letter}.")
+            self._say_lines([("pat", f"{value} dollars!"),
+                             ("vanna", f"Type {letter}.")])
+            self.update_all()
+            if g.is_npc(g.current):
+                wx.CallLater(1500, self._npc_spell_answer)
+            else:
+                self.spell_ctrl.ChangeValue("")
+                self.spell_ctrl.SetFocus()
+            return
+        if kind == "bankrupt":
+            if not self._play_file_sound(BANKRUPT_FILE):
+                self.sound.play("bankrupt")
+            self.append_feedback(
+                f"Bankrupt! {name} loses this round's money.")
+            self._say_lines([("pat", f"Oh no, Bankrupt! {name} loses "
+                                     "this round's money.")])
+        elif kind == "lose_turn":
+            self.append_feedback(f"Lose a Turn! {name}'s turn passes.")
+            self._say_lines([("pat", f"Lose a Turn. Sorry, {name}.")])
+        else:
+            self.append_feedback("That spin did not count.")
+        self._spell_next_turn()
+
+    def _npc_spell_answer(self):
+        """A computer player calls the letter Vanna said."""
+        g = self.game
+        if not g.spell_round_active() or not g.spell_waiting \
+                or not g.is_npc(g.current):
+            return
+        name = g.players[g.current]["name"]
+        ch = g.npc_spell_letter()
+        self.append_feedback(f"{name}: {ch}.")
+        self._speak_npc(name, f"{ch}.")
+        self._spell_letter_result(ch)
+
+    def _spell_letter_result(self, ch):
+        """Check the letter just called, for any player."""
+        g = self.game
+        player_i = g.current
+        name = g.players[player_i]["name"]
+        value = g.spell_value
+        result, right = g.spell_type_letter(ch)
+        if result == "none":
+            return
+        if result == "wrong":
+            if not self._play_file_sound(WRONG_FILE):
+                self.sound.play("boop")
+            self.append_feedback(
+                f"Sorry, {ch} is not right. The right letter is "
+                f"{right}. No money this time.")
+            self._say_lines([("vanna", f"The right letter is {right}.")])
+            self._spell_next_turn()
+            return
+        if result == "done":
+            self._spell_round_won(player_i)
+            return
+        self._play_file_sound(BUY_VOWEL_BELL_FILE)
+        bank = g.players[player_i]["bank"]
+        self.append_feedback(
+            f"{right} is right! {name} wins ${value:,} and now has "
+            f"${bank:,}. Board: {self.phrase_display()}")
+        self._say_lines([("pat", f"That's right! {value} dollars.")])
+        self._spell_next_turn()
+
+    def _spell_round_won(self, player_i):
+        """The last letter was called: that player wins the round."""
+        g = self.game
+        winner = g.players[player_i]
+        word = g.phrase
+        if not self._play_file_sound(BELL_FILE):
+            self.sound.play("win")
+        self._say_lines([("pat", f"That's right, {winner['name']}! "
+                                 f"The word is {word.lower()}: "
+                                 f"{', '.join(word)}.")])
+        self._play_round_end_sounds()
+        next_button = {1: "Start Round 2", 2: "Start Round 3",
+                       3: "Start Triple Toss-Up",
+                       4: "Start Bonus Round"}.get(g.round_number,
+                                                   "New Game")
+        self.append_feedback(
+            f"Round {g.round_number} SOLVED! {winner['name']} called "
+            f"the last letter and wins Round {g.round_number} with "
+            f"${winner['bank']:,}!\nThe word was: {word}\n"
+            f"Press {next_button}.")
+        self.update_all()
+        self._focus_next_start_button()
+
     def _start_main_after_tossup(self, intro_line=None):
         """Pick the Round 1 phrase and start Round 1.
 
@@ -5730,6 +6156,7 @@ class WheelFrame(wx.Frame):
         else:
             self._auto_read_board()
         self.spin_button.SetFocus()
+        self._tell_round_word()
 
     def _start_round2_after_round1(self):
         """Pick the Round 2 phrase and start Round 2."""
@@ -5747,6 +6174,7 @@ class WheelFrame(wx.Frame):
         self.update_all()
         self._auto_read_board()
         self.spin_button.SetFocus()
+        self._tell_round_word()
 
     def on_start_round2(self, event):
         """Start Round 2, only after Round 1 is solved."""
@@ -5775,6 +6203,7 @@ class WheelFrame(wx.Frame):
         self.update_all()
         self._auto_read_board()
         self.spin_button.SetFocus()
+        self._tell_round_word()
 
     def on_start_round3(self, event):
         """Start Round 3, only after Round 2 is solved."""
@@ -5786,7 +6215,13 @@ class WheelFrame(wx.Frame):
         self._start_round3_after_round2()
 
     def _start_triple_after_round3(self):
-        """Start the Triple Toss-Up, after Round 3 is solved."""
+        """Start the Triple Toss-Up, after Round 3 is solved.
+
+        With easy words on, it is three spelling words instead,
+        $2,000 each (see _start_spelling_word)."""
+        if self.game.easy_words:
+            self._start_spelling_word(1, first=True, kind="triple")
+            return
         self.game.start_triple_tossup()
         self.set_feedback(
             "Triple Toss-Up 1 of 3! $2,000.\n"
@@ -5805,7 +6240,7 @@ class WheelFrame(wx.Frame):
         """Start the Triple Toss-Up, only after Round 3 is solved."""
         g = self.game
         if not g.in_game() or g.round_number != 3 or not g.round_over \
-                or g.triple_done or g.tossup_active:
+                or g.triple_done or g.tossup_active or g.spelling_segment:
             return
         self.spin_timer.Stop()
         self.spinning = False
@@ -5830,6 +6265,7 @@ class WheelFrame(wx.Frame):
         self.update_all()
         self._auto_read_board()
         self.spin_button.SetFocus()
+        self._tell_round_word()
 
     def on_start_round4(self, event):
         """Start Round 4, only after the Triple Toss-Up ends."""
@@ -5956,7 +6392,8 @@ class WheelFrame(wx.Frame):
         if text is None:
             return  # cancelled: the Bonus Round is still open
         if g.bonus_solve(text, elapsed_seconds=elapsed):
-            self.sound.play("win")
+            if not self._play_file_sound(BELL_FILE):
+                self.sound.play("win")
             self._play_file_sound(END_CREDITS_FILE)
             winner = g.players[g.winner]
             self.append_feedback(
@@ -6047,7 +6484,8 @@ class WheelFrame(wx.Frame):
         prize = g.tossup_prize
         if g.solve_tossup(text, buzzer):
             winner = g.players[buzzer]
-            self.sound.play("win")
+            if not self._play_file_sound(BELL_FILE):
+                self.sound.play("win")
             self.append_feedback(
                 f"{label} solved! {winner['name']} wins "
                 f"${prize:,} and now has ${winner['bank']}. "
@@ -6074,11 +6512,18 @@ class WheelFrame(wx.Frame):
     def on_spin(self, event):
         if self.spinning:
             return
-        if self.game.state() not in ("not_spun", "spun"):
+        spell = self.game.spell_round_active()
+        if spell:
+            if self.game.spell_waiting:
+                return
+        elif self.game.state() not in ("not_spun", "spun"):
             return
         player = self.game.players[self.game.current]
         self.spin_bank_before = player["bank"]
-        self.spin_result = self.game.spin()
+        self._spin_player = self.game.current
+        self._spin_was_spell = spell
+        self.spin_result = (self.game.spell_spin() if spell
+                            else self.game.spin())
         self.spin_tick = 0
         if SOUND_AVAILABLE:
             # ~6.5 seconds: ticks slow down as the wheel stops.
@@ -6122,6 +6567,10 @@ class WheelFrame(wx.Frame):
     def _announce_spin_result(self):
         self._spin_file_playing = False
         kind, value = self.spin_result
+        if getattr(self, "_spin_was_spell", False):
+            self._spin_was_spell = False
+            self._announce_spell_spin(kind, value)
+            return
         if kind == "none":
             # Spin was refused (Round 1 over, turn must pass,
             # or toss-up running): nothing happened, no bank
@@ -6590,7 +7039,8 @@ class WheelFrame(wx.Frame):
         if text is None:
             return  # cancelled
         if g.attempt_solve(text):
-            self.sound.play("win")
+            if not self._play_file_sound(BELL_FILE):
+                self.sound.play("win")
             # End of the round: the phrase is solved. The
             # round ends cleanly here; the next round's Start
             # button is the way on.
@@ -6598,6 +7048,17 @@ class WheelFrame(wx.Frame):
             # request. End Credits plays now, then the real
             # show's next-scene sound (see
             # _play_round_end_sounds).
+            # Pat says it was right just after the bell, before
+            # End Credits.
+            winner = g.players[g.round_winner]
+            answer = g.phrase.lower()
+            if g.easy_words and " " not in g.phrase:
+                right_line = (f"That's right, {winner['name']}! The word "
+                              f"is {answer}: {', '.join(g.phrase)}.")
+            else:
+                right_line = (f"That's right, {winner['name']}! The "
+                              f"answer is {answer}.")
+            self._say_lines([("pat", right_line)])
             self._play_round_end_sounds()
             winner = g.players[g.round_winner]
             round_no = g.round_number
@@ -6637,7 +7098,6 @@ class WheelFrame(wx.Frame):
                 + next_text
             )
             self.update_all()
-            self._auto_read_board()
             focus_button.SetFocus()
         else:
             if not self._play_file_sound(WRONG_FILE):
